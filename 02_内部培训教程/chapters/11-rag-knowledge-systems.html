@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>第 11 课：RAG 与知识库系统</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+  <script defer src="../assets/vendor/katex/katex.min.js"></script>
+  <script defer src="../assets/vendor/katex/auto-render.min.js"></script>
+  <script defer>
+    document.addEventListener("DOMContentLoaded", function () {
+      renderMathInElement(document.body, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "\\[", right: "\\]", display: true },
+          { left: "$", right: "$", display: false },
+          { left: "\\(", right: "\\)", display: false }
+        ],
+        throwOnError: false
+      });
+    });
+  </script>
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <a href="../index.html">返回课程首页</a>
+      <a href="#problem">本课解决什么问题</a>
+      <a href="#goals">学习目标</a>
+      <a href="#symbols">结构符号表</a>
+      <a href="#core">核心结论</a>
+      <a href="#why-rag">为什么需要 RAG</a>
+      <a href="#definition">什么是 RAG</a>
+      <a href="#pipeline">RAG 基本链路</a>
+      <a href="#ingestion">知识入库</a>
+      <a href="#chunking">分块策略</a>
+      <a href="#embedding">向量化与 Embedding</a>
+      <a href="#retrieval">召回与排序</a>
+      <a href="#hybrid">混合检索</a>
+      <a href="#query-rewrite">查询改写、查询分解与多跳检索</a>
+      <a href="#generation">生成阶段</a>
+      <a href="#knowledge-base">知识库系统设计</a>
+      <a href="#citation-versioning">引用对齐与版本治理</a>
+      <a href="#evaluation">评估指标</a>
+      <a href="#failure">失败模式与诊断</a>
+      <a href="#cases">案例拆解</a>
+      <a href="#practice">练习任务</a>
+      <a href="#answers">参考答案</a>
+      <a href="#review">课后复盘</a>
+      <a href="#acceptance">验收标准</a>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="kicker">Lesson 11</div>
+        <h1>RAG 与知识库系统</h1>
+        <p>这一课要解决的，不是“怎么让模型多背一点资料”，而是“当模型参数里没有、或者不该固化某些知识时，怎样把外部知识稳定接入推理过程”。真正的 RAG 不是向量库加大模型这么简单，它是一套从知识清洗、分块、索引、召回、重排到生成约束的系统工程。</p>
+      </section>
+
+      <section class="content">
+        <h2 id="problem">本课解决什么问题</h2>
+        <p>只靠大模型参数记忆做企业问答，很快就会遇到三个问题：知识过期、知识缺失、知识不可追溯。比如公司制度、内部 SOP、私有代码库、最新产品文档，这些内容要么不在预训练数据里，要么已经变化，要么不能只靠“模型好像知道”来回答。</p>
+        <p>RAG 的出现，就是为了让模型在回答时，先接触一批与当前问题相关的外部证据，再在这些证据基础上生成回答。它解决的不是模型智商问题，而是知识接入问题、知识更新问题和回答可追溯问题。</p>
+        <ul>
+          <li>为什么纯参数记忆无法满足企业知识场景。</li>
+          <li>RAG 的本质到底是“补知识”还是“控生成”。</li>
+          <li>为什么很多知识库项目投入很多，却依然答不准。</li>
+          <li>分块、向量化、召回、重排、生成约束分别承担什么职责。</li>
+          <li>什么样的系统才算知识库系统，而不是“文档堆 + 聊天框”。</li>
+        </ul>
+
+        <h2 id="goals">学习目标</h2>
+        <ul>
+          <li>能准确说明 RAG 的目标、边界和适用场景。</li>
+          <li>能画出从知识入库到生成回答的完整链路。</li>
+          <li>能解释分块策略为什么直接影响召回质量和答案质量。</li>
+          <li>能说明 Embedding、向量检索、重排各自解决什么问题。</li>
+          <li>能设计一套最小可用的企业知识库系统架构。</li>
+          <li>能定位一个 RAG 系统答不准，到底是入库、召回、重排还是生成出了问题。</li>
+        </ul>
+
+        <h2 id="symbols">结构符号表</h2>
+        <table>
+          <thead>
+            <tr><th>符号</th><th>含义</th><th>系统角色</th><th>你要特别关注什么</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>Q</code></td><td>Query，用户问题</td><td>检索起点</td><td>问题表达不好，后面全部链路都可能偏</td></tr>
+            <tr><td><code>D</code></td><td>Document，原始文档集</td><td>知识来源</td><td>源文档质量差，知识库不可能高质量</td></tr>
+            <tr><td><code>C_i</code></td><td>第 <code>i</code> 个 chunk</td><td>切分后的知识片段</td><td>chunk 划分策略决定召回粒度</td></tr>
+            <tr><td><code>e(x)</code></td><td>Embedding 函数</td><td>把文本映射到向量空间</td><td>向量空间质量直接影响语义召回</td></tr>
+            <tr><td><code>v_q</code></td><td>查询向量</td><td>由问题编码得到</td><td>查询表达和编码模型共同影响检索</td></tr>
+            <tr><td><code>v_i</code></td><td>chunk 向量</td><td>知识片段的向量表示</td><td>入库时生成，通常离线完成</td></tr>
+            <tr><td><code>R_k(Q)</code></td><td>Top-k 召回结果</td><td>初步选出的候选知识片段</td><td>召回要追求覆盖，不是最终排序</td></tr>
+            <tr><td><code>S(C_i, Q)</code></td><td>相关性分数</td><td>重排阶段的质量判断</td><td>排序错了，生成就会基于错证据</td></tr>
+            <tr><td><code>A</code></td><td>Answer，最终答案</td><td>基于上下文生成的输出</td><td>必须区分“来自证据”与“模型补全”</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="core">核心结论</h2>
+        <div class="box">
+          <strong>核心结论：</strong>RAG 不是把知识“塞给模型”，而是把问题 <code>Q</code> 先映射到外部知识空间中，召回与之最相关的证据，再将这些证据作为受控上下文交给生成模型。因此，一个 RAG 系统的成败，往往不取决于生成模型本身，而取决于知识源质量、分块策略、召回覆盖率、重排准确率和生成约束是否设计得当。
+        </div>
+        <div class="equation-block">
+          <div class="equation-main">$$v_q = e(Q)$$</div>
+          <div class="equation-main">$$R_k(Q) = \operatorname{TopK}(\operatorname{sim}(v_q, v_i))$$</div>
+          <div class="equation-main">$$A = \operatorname{LLM}(Q, R_k(Q))$$</div>
+          <div class="equation-note">先编码查询，再基于相似度召回候选片段，最后让模型在问题和证据上下文中生成答案</div>
+        </div>
+        <p>这三行里每个量都要能解释：</p>
+        <ul>
+          <li><code>e(Q)</code> 表示把问题编码成向量的 Embedding 函数。</li>
+          <li><code>v_q</code> 是查询向量，用来和知识库里的向量比较相似度。</li>
+          <li><code>v_i</code> 是第 <code>i</code> 个知识片段的向量表示。</li>
+          <li><code>\operatorname{sim}(v_q, v_i)</code> 是相似度函数，常见是余弦相似度或内积。</li>
+          <li><code>R_k(Q)</code> 表示召回到的前 <code>k</code> 个候选片段。</li>
+          <li><code>\operatorname{LLM}(Q, R_k(Q))</code> 表示模型不再只看问题，而是同时看问题和召回证据来回答。</li>
+        </ul>
+
+        <h2 id="why-rag">为什么需要 RAG</h2>
+        <p>如果一个问题的答案必须依赖外部最新资料、内部私有资料或强可追溯证据，那么只靠参数记忆就不可靠。原因有三：</p>
+        <ul>
+          <li>参数是静态的，文档是动态更新的。</li>
+          <li>参数无法天然告诉你“这个答案来自哪份文档”。</li>
+          <li>企业知识常常包含权限、时效和版本差异，不适合全部硬塞进模型。</li>
+        </ul>
+        <p>RAG 的核心价值，不只是提高正确率，更是把“知识更新”和“模型更新”拆开。文档变了，索引更新即可；不需要每次都重新微调模型。</p>
+
+        <h2 id="definition">什么是 RAG</h2>
+        <p>RAG 是 Retrieval-Augmented Generation，中文通常译为“检索增强生成”。它由两部分组成：</p>
+        <ul>
+          <li>Retrieval：从外部知识集合里找出和问题最相关的证据。</li>
+          <li>Generation：基于这些证据和问题，生成最终答案。</li>
+        </ul>
+        <p>严格来说，RAG 不是一个单点技术，而是一条链路。只要链路中任何一段设计差，最终回答都会偏。比如召回没召回来，再强的模型也编不出正确答案；召回召回来了但排序错了，模型就会围绕错误证据认真作答。</p>
+
+        <h2 id="pipeline">RAG 基本链路</h2>
+        <ol>
+          <li>采集原始知识文档。</li>
+          <li>清洗文档并做结构化切分。</li>
+          <li>对 chunk 生成向量并建立索引。</li>
+          <li>用户提问后，把问题编码成查询向量。</li>
+          <li>从索引中召回候选 chunk。</li>
+          <li>必要时做重排和过滤。</li>
+          <li>把问题与最终证据片段一起送给模型生成。</li>
+          <li>输出答案，并尽可能附带来源和引用。</li>
+        </ol>
+        <p>一个成熟知识库系统不会只做中间的向量检索，它会把前面的入库治理和后面的生成约束一起看待。</p>
+
+        <h2 id="ingestion">知识入库</h2>
+        <p>知识入库是最容易被忽略的一步，但它决定了系统的上限。如果原始文档中本身存在目录混乱、过期版本、重复内容、扫描件 OCR 错误，那么后续召回再精妙也很难救回来。</p>
+        <p>入库阶段通常要做这些工作：</p>
+        <ul>
+          <li>文档采集：从网页、PDF、Markdown、数据库、代码仓库等来源抽取内容。</li>
+          <li>清洗标准化：统一编码、去噪、去模板壳、保留标题层级。</li>
+          <li>去重与版本管理：解决同一内容多版本并存的问题。</li>
+          <li>元数据补充：记录来源、更新时间、业务域、权限标签。</li>
+        </ul>
+        <p>没有元数据的知识库，后面几乎无法做高质量过滤、权限控制和时效判断。</p>
+
+        <h2 id="chunking">分块策略</h2>
+        <p>分块是 RAG 最核心、也最容易做坏的环节之一。因为检索单元不是整篇文档，而是 chunk。chunk 太大，召回噪声高；chunk 太小，语义上下文断裂。</p>
+        <p>常见分块方法包括：</p>
+        <ul>
+          <li>固定长度分块：实现简单，但容易切断语义。</li>
+          <li>滑动窗口分块：通过 overlap 保留上下文连续性。</li>
+          <li>结构化分块：按标题、段落、章节、表格边界切分。</li>
+          <li>语义分块：按语义主题变化点切分，成本更高但效果常更好。</li>
+        </ul>
+        <p>教材里你要记住一个原则：chunk 应该尽量对应一个相对完整、可被单独引用的知识单元，而不是机械按字数切。</p>
+        <div class="box">
+          <strong>实战原则：</strong>如果用户常问的是“一个流程步骤”“一个参数定义”“一个制度条款”，那 chunk 也应围绕这些知识单元组织，而不是按 500 字硬切。</div>
+
+        <h2 id="embedding">向量化与 Embedding</h2>
+        <p>Embedding 的作用，是把文本映射到一个高维向量空间里，让“语义相近的文本在空间中更接近”。这使得系统能做语义检索，而不是只做关键词匹配。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$v_i = e(C_i)$$</div>
+          <div class="equation-main">$$\operatorname{sim}(v_q, v_i)=\frac{v_q \cdot v_i}{\|v_q\|\,\|v_i\|}$$</div>
+          <div class="equation-note">上式是典型余弦相似度，用来判断查询和 chunk 在向量空间里的接近程度</div>
+        </div>
+        <p>这里参数意义必须讲清：</p>
+        <ul>
+          <li><code>C_i</code> 是第 <code>i</code> 个知识块。</li>
+          <li><code>e(C_i)</code> 是把该知识块编码成向量的过程。</li>
+          <li><code>v_q \cdot v_i</code> 是向量内积，衡量方向一致性。</li>
+          <li><code>\|v_q\|</code> 和 <code>\|v_i\|</code> 是向量范数，用来消除长度影响。</li>
+          <li><code>\operatorname{sim}(v_q, v_i)</code> 越大，通常表示语义越相关。</li>
+        </ul>
+        <p>Embedding 模型选型很重要。它不只影响“能不能找到相近内容”，还影响跨领域术语、口语化表达、长文本摘要化表达的检索效果。</p>
+
+        <h2 id="retrieval">召回与排序</h2>
+        <p>召回阶段的目标不是“一步选出最终答案”，而是“先把可能相关的证据尽量别漏掉”。因此召回更看重覆盖率，而排序更看重精度。很多团队把这两步混在一起，结果要么召回不足，要么噪声太高。</p>
+        <p>一个常见的两阶段方案是：</p>
+        <ol>
+          <li>向量检索先召回 Top-k 候选。</li>
+          <li>再用 cross-encoder 或更强模型对候选重排。</li>
+        </ol>
+        <p>这样做的原因是：向量检索快，但排序未必最准；重排更准，但不能对全库逐条比。二者结合，才能兼顾效率和质量。</p>
+
+        <h2 id="hybrid">混合检索：BM25 + Dense + Rerank</h2>
+        <p>基础 RAG 常常先教“向量检索”，但企业场景很快会遇到一个问题：很多关键问题并不只是语义相似，还依赖术语、编号、字段名、制度条款号、函数名、接口路径等精确匹配。纯向量检索在这些场景里并不总是稳定，因此成熟系统经常使用混合检索。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$R(Q)=merge(R_{bm25}(Q), R_{dense}(Q)) \rightarrow rerank$$</div>
+          <div class="equation-note">混合检索的常见套路是：先分别做关键词召回和向量召回，再合并候选，最后交给重排模型做精排</div>
+        </div>
+        <table>
+          <thead>
+            <tr><th>方案</th><th>优势</th><th>短板</th><th>适合什么问题</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>关键词检索（BM25）</td><td>术语、编号、精确字段命中稳</td><td>对口语表达和语义改写不够敏感</td><td>制度条款号、接口名、错误码、类名</td></tr>
+            <tr><td>向量检索（Dense）</td><td>能处理语义近义、表达变化</td><td>精确关键词约束可能不足</td><td>自然语言问答、摘要式提问、口语化查询</td></tr>
+            <tr><td>混合检索</td><td>兼顾精确命中与语义覆盖</td><td>链路更复杂，需要融合和重排</td><td>企业知识库、制度问答、代码问答</td></tr>
+          </tbody>
+        </table>
+        <p>这里三层职责必须分清：</p>
+        <ul>
+          <li><code>BM25</code> 负责把“关键词刚性命中”带回来，避免重要术语被语义近似吞掉。</li>
+          <li><code>Dense Retrieval</code> 负责把“表达不一样但意思相近”的候选带回来。</li>
+          <li><code>Rerank</code> 负责在候选集中重新判断“这次具体问题最该看哪些证据”。</li>
+        </ul>
+        <div class="box">
+          <strong>工程判断：</strong>如果知识内容里存在大量制度编号、产品名、接口名、参数名、错误码、表字段名，那么纯向量检索通常不是最稳方案。你不一定每次都必须上混合检索，但至少应该先评估“精确匹配信息是否对答案构成刚性约束”。
+        </div>
+
+        <h2 id="query-rewrite">查询改写、查询分解与多跳检索</h2>
+        <p>检索效果差，未必是索引不好，也可能是用户问题本身表达得不适合直接检索。很多真实用户会说：“今年调休和年假连着休怎么算？”这类问题同时包含制度主题、时间约束、组合条件和隐含歧义。如果直接拿原问题去做一次检索，召回经常不稳定。</p>
+        <p>因此，高级 RAG 常会在检索前做三类处理：</p>
+        <ul>
+          <li><code>query rewrite</code>：把口语化、模糊化的问题改写成更适合检索的表达。</li>
+          <li><code>query decomposition</code>：把一个复合问题拆成多个子问题，分别检索后再合并证据。</li>
+          <li>多跳检索：第一轮证据不直接回答，而是用来定位第二轮还应继续查什么。</li>
+        </ul>
+        <p>看一个典型例子。原问题是：“年假和调休一起请，按哪个制度版本算？”直接检索时，可能同时打到年假制度、调休制度、历史版本说明和审批流程文档。更合理的做法通常是先分解成：</p>
+        <ol>
+          <li>当前生效的年假制度版本是什么。</li>
+          <li>当前生效的调休制度版本是什么。</li>
+          <li>两者是否有联合适用或优先级规则。</li>
+        </ol>
+        <p>这样系统先把子问题证据找全，再交给生成阶段合成答案，稳定性会比一次性全押在单轮检索上更高。</p>
+        <div class="box warning">
+          <strong>边界提醒：</strong>查询改写和查询分解不是越复杂越好。简单问题如果先改写、再拆解、再多跳，可能只会引入更多噪声和时延。它们适合的是复合问题、歧义问题和高价值问题，而不是所有问题默认全开。
+        </div>
+
+        <h2 id="generation">生成阶段</h2>
+        <p>很多人以为 RAG 的关键都在检索，实际上生成阶段同样决定最终体验。因为即使召回对了，模型仍然可能：</p>
+        <ul>
+          <li>忽略证据，自行发挥。</li>
+          <li>只用部分证据，丢掉关键约束。</li>
+          <li>把多个来源拼错，形成伪总结。</li>
+        </ul>
+        <p>因此生成阶段通常要做这些约束：</p>
+        <ul>
+          <li>明确要求基于提供资料回答。</li>
+          <li>要求标注引用来源或片段编号。</li>
+          <li>当证据不足时，允许回答“不确定”而不是强答。</li>
+          <li>必要时要求按结构化模板输出。</li>
+        </ul>
+        <p>记住：RAG 的目标不是让模型“像知道”，而是让模型“基于证据说”。</p>
+
+        <h2 id="knowledge-base">知识库系统设计</h2>
+        <p>真正可上线的知识库系统，至少要包含下面几个层：</p>
+        <table>
+          <thead>
+            <tr><th>层</th><th>主要职责</th><th>常见风险</th><th>治理方式</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>知识源层</td><td>维护原始文档来源</td><td>内容过期、版本混乱</td><td>版本标识、定期同步、来源治理</td></tr>
+            <tr><td>入库处理层</td><td>清洗、切分、元数据补充</td><td>chunk 质量差、结构丢失</td><td>结构化解析、规则校验</td></tr>
+            <tr><td>索引层</td><td>向量索引和关键词索引</td><td>召回不稳、更新延迟</td><td>离线重建与增量更新结合</td></tr>
+            <tr><td>检索层</td><td>召回、过滤、重排</td><td>找不到、找错、噪声高</td><td>多路召回、重排、元数据过滤</td></tr>
+            <tr><td>生成层</td><td>基于证据回答</td><td>幻觉、遗漏、引用错位</td><td>模板约束、引用标注、拒答策略</td></tr>
+            <tr><td>评估层</td><td>监控质量与闭环优化</td><td>答错却没人知道</td><td>构建评测集和持续监控</td></tr>
+          </tbody>
+        </table>
+        <p>如果你把知识库只理解成“向量库”，说明系统视角还没建立起来。</p>
+
+        <h2 id="citation-versioning">引用对齐与知识版本治理</h2>
+        <p>很多知识库系统已经学会“附带引用”，但引用不等于可信。最常见的问题不是完全没有引用，而是引用错位：答案说的是 A 结论，附的却是 B 片段；或者答案基于旧制度，却附了一段新制度标题，看起来像有出处，实际上仍然误导用户。</p>
+        <p>所以企业级 RAG 必须同时做好两件事：</p>
+        <ul>
+          <li>引用对齐：确保答案中的关键结论能在具体片段里对得上，而不是只挂一个大概来源。</li>
+          <li>版本治理：确保进入检索和排序的，是当前应该优先使用的版本，而不是历史残留版本。</li>
+        </ul>
+        <p>知识版本治理至少要补齐这些元数据：</p>
+        <ul>
+          <li>来源标识。</li>
+          <li>更新时间。</li>
+          <li>版本号。</li>
+          <li>状态字段，例如“草稿 / 生效 / 废止”。</li>
+          <li>权限级别。</li>
+        </ul>
+        <p>一旦这些字段缺失，系统就很难在召回阶段做可靠过滤，也很难在生成阶段说清“当前答案依据的是哪一版规定”。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$score(C_i)=rel_i + auth_i + rec_i + valid_i - stale_i$$</div>
+          <div class="equation-note">排序时不应只看相关性，还应综合权威度、新鲜度、生效状态和过期惩罚</div>
+        </div>
+        <p>这里最关键的工程动作，不是让模型“自己识别新旧版本”，而是在检索和排序层提前把版本优先级编码进去。该过滤的旧文档先过滤，该降权的讨论稿先降权，该禁止召回的废止文档直接从主链路移除。</p>
+
+        <h2 id="evaluation">评估指标</h2>
+        <p>RAG 评估不能只看最终答案对不对，因为你需要知道错在哪一层。通常至少要分层评估：</p>
+        <ul>
+          <li>入库评估：文档是否完整、切分是否合理、元数据是否齐全。</li>
+          <li>召回评估：正确证据是否进入 Top-k。</li>
+          <li>重排评估：最相关证据是否排在前面。</li>
+          <li>生成评估：答案是否忠于证据、是否完整、是否引用正确。</li>
+        </ul>
+        <p>没有分层评估，你只会得到一句“知识库效果不好”，却不知道该改分块、改 embedding、改 rerank，还是改 prompt。</p>
+
+        <h2 id="failure">失败模式与诊断</h2>
+        <table>
+          <thead>
+            <tr><th>失败模式</th><th>表面现象</th><th>真实原因</th><th>修正方向</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>召回不到</td><td>模型说不知道</td><td>分块不合理、embedding 不适配、索引缺失</td><td>先查入库和召回层</td></tr>
+            <tr><td>召回很多但答错</td><td>上下文里有资料但答案偏</td><td>重排失败或生成没遵守证据</td><td>加强排序和生成约束</td></tr>
+            <tr><td>答非所问</td><td>返回内容相关但不对焦</td><td>问题改写差、查询理解偏</td><td>加 query rewrite 或检索前澄清</td></tr>
+            <tr><td>引用错位</td><td>答案看似有出处但对不上</td><td>chunk 边界差或上下文拼接错误</td><td>优化 chunk 和引用机制</td></tr>
+            <tr><td>知识过期</td><td>回答沿用旧制度</td><td>文档版本治理失败</td><td>补版本字段和更新时间过滤</td></tr>
+            <tr><td>权限泄漏</td><td>不该看到的内容被召回</td><td>检索层没做权限过滤</td><td>把权限元数据前置到召回过滤</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="cases">案例拆解</h2>
+        <h3>案例 1：公司制度问答机器人</h3>
+        <p>如果公司制度文档经常更新，那最重要的不是“选最大的模型”，而是版本治理、元数据标注和时间过滤。因为员工问“今年年假规则”，真正需要的是最新版本制度，而不是历史平均答案。</p>
+
+        <h3>案例 2：代码知识库问答</h3>
+        <p>代码知识库的 chunk 不能照搬普通文本分块。函数、类、接口、调用关系才是更自然的知识单元。否则把一个函数切成两半，召回就会失真，模型很容易在解释代码时胡乱拼接。</p>
+
+        <h3>案例 3：为什么很多 RAG 项目“能演示，不能上线”</h3>
+        <p>因为演示环境只展示几个精选问题，而上线要面对真实噪声、权限、版本、歧义表达和大量长尾问题。没有知识治理和评估层的 RAG，本质上只是一个可以勉强运行的 demo。</p>
+
+        <h2 id="practice">练习任务</h2>
+        <div class="box task"><strong>任务 1：</strong>用你自己的语言解释 RAG 为什么不是“把资料贴给模型”这么简单。</div>
+        <div class="box task"><strong>任务 2：</strong>假设你要做一个公司制度知识库，请列出入库阶段必须补充的 5 类元数据。</div>
+        <div class="box task"><strong>任务 3：</strong>比较固定长度分块和结构化分块的优缺点，并说明什么场景更适合哪一种。</div>
+        <div class="box task"><strong>任务 4：</strong>如果一个问题明明文档里有答案，但系统总召回不到，你会从哪三层开始排查。</div>
+        <div class="box task"><strong>任务 5：</strong>判断下面两个场景是否需要混合检索：一是“查询公司 2026 年年假制度第 4 条”，二是“口语化提问：请问休假规则最近是不是有变化”。说明理由。</div>
+        <div class="box task"><strong>任务 6：</strong>把“年假和调休一起请，按哪个制度版本算？”拆成更适合检索的 2 到 3 个子问题。</div>
+        <div class="box task"><strong>任务 7：</strong>列出一个制度知识库最少需要的版本治理字段，并说明这些字段分别防什么问题。</div>
+
+        <h2 id="answers">参考答案</h2>
+        <p><strong>任务 1 参考答案：</strong>RAG 不只是把资料塞进提示词，而是一整条知识接入链路。前面要做文档采集、清洗、切分、向量化和索引，运行时要先把问题映射到知识空间，再召回候选证据，必要时重排，最后还要约束模型基于证据生成。如果只是在提问时随手贴几段资料，那既不可扩展，也无法稳定控制质量，更称不上知识库系统。</p>
+        <p><strong>任务 2 参考答案：</strong>至少要有来源、更新时间、版本号、业务域、权限级别这五类元数据。来源用于追溯，更新时间和版本号用于处理时效性，业务域用于过滤和检索优化，权限级别用于避免越权召回。</p>
+        <p><strong>任务 3 参考答案：</strong>固定长度分块实现简单、速度快，适合结构弱且规模大的粗粒度场景，但容易切断语义。结构化分块更贴近真实知识单元，适合法规、制度、教程、代码文档等结构明显内容，但实现成本更高。若知识天然有标题层级和模块边界，优先结构化分块。</p>
+        <p><strong>任务 4 参考答案：</strong>先查入库层，看文档有没有真正进库、分块是否合理；再查 embedding 与索引层，看向量生成和索引建立是否正常；再查召回层，看查询向量、相似度、Top-k 和过滤条件是否把正确片段挡掉了。</p>
+        <p><strong>任务 5 参考答案：</strong>第一个场景对条款号和年份这种精确信息高度敏感，更适合用关键词或混合检索；第二个场景表达口语化、语义模糊，更依赖向量检索或查询改写。如果系统只选一条路，往往会牺牲另一类问题的表现，所以企业制度库常常更适合混合检索。</p>
+        <p><strong>任务 6 参考答案：</strong>可以拆成：一，当前生效的年假制度版本是什么；二，当前生效的调休制度版本是什么；三，当年假和调休组合使用时，有没有优先级或联合适用条款。这样检索目标会比原问题更清晰。</p>
+        <p><strong>任务 7 参考答案：</strong>至少要有来源、更新时间、版本号、生效状态、权限级别。来源防止无法追溯，更新时间和版本号防止旧答案混入，生效状态防止草稿或废止文档被当正式依据，权限级别防止越权召回。</p>
+
+        <h2 id="review">课后复盘</h2>
+        <ol>
+          <li>为什么企业知识场景不能只依赖模型参数记忆？</li>
+          <li>为什么 chunk 设计是 RAG 最关键的环节之一？</li>
+          <li>关键词检索、向量检索、混合检索分别最擅长什么问题？</li>
+          <li>召回和重排分别追求什么，为什么不能混为一步？</li>
+          <li>为什么有些问题需要查询改写或查询分解，而不是直接检索原问题？</li>
+          <li>为什么生成阶段依然需要强约束，而不是“检索对了就一定能答对”？</li>
+          <li>为什么“有引用”不等于“引用对齐”？</li>
+          <li>没有元数据的知识库，哪些能力几乎做不了？</li>
+          <li>如何判断一个 RAG 系统的问题出在检索层还是生成层？</li>
+        </ol>
+
+        <h2 id="acceptance">验收标准</h2>
+        <ul>
+          <li>能画出一张完整的 RAG 链路图，从知识入库一直到最终回答。</li>
+          <li>能不看资料解释 chunk、embedding、召回、重排、生成各自的职责。</li>
+          <li>能解释什么时候应该考虑混合检索、查询改写或查询分解。</li>
+          <li>能为一个真实业务场景设计最小可用的知识库系统。</li>
+          <li>能针对“答不准”的现象，给出分层排查路径，而不是泛泛说模型不行。</li>
+          <li>能说明为什么知识库系统必须重视版本、权限、引用对齐和评估，而不只是向量库。</li>
+        </ul>
+
+        <div class="next">下一课：<a href="12-ai-application-engineering.html">AI 应用工程化</a></div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

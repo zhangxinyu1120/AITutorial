@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>第 3 课：经典模型与优化方法</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+  <script defer src="../assets/vendor/katex/katex.min.js"></script>
+  <script defer src="../assets/vendor/katex/auto-render.min.js"></script>
+  <script defer>
+    document.addEventListener("DOMContentLoaded", function () {
+      renderMathInElement(document.body, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "\\[", right: "\\]", display: true },
+          { left: "$", right: "$", display: false },
+          { left: "\\(", right: "\\)", display: false }
+        ],
+        throwOnError: false
+      });
+    });
+  </script>
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <a href="../index.html">返回课程首页</a>
+      <a href="#problem">本课解决什么问题</a>
+      <a href="#goals">学习目标</a>
+      <a href="#symbols">公式符号表</a>
+      <a href="#core">核心结论</a>
+      <a href="#why-classic">为什么先学经典模型</a>
+      <a href="#linear">线性回归</a>
+      <a href="#mse">最小二乘与均方误差</a>
+      <a href="#gradient-descent">梯度下降</a>
+      <a href="#classification">分类问题与逻辑回归</a>
+      <a href="#sigmoid">Sigmoid 与概率输出</a>
+      <a href="#decision-boundary">决策边界</a>
+      <a href="#cross-entropy">交叉熵损失</a>
+      <a href="#derivation">关键梯度推导</a>
+      <a href="#batch-sgd">Batch / SGD / Mini-batch</a>
+      <a href="#regularization">L1 / L2 正则化</a>
+      <a href="#metrics">评估指标</a>
+      <a href="#hand-calc">手算示例</a>
+      <a href="#implementation">最小实现</a>
+      <a href="#diagnosis">训练诊断</a>
+      <a href="#pitfalls">常见误区</a>
+      <a href="#task">练习任务</a>
+      <a href="#answers">参考答案</a>
+      <a href="#review">课后复盘</a>
+      <a href="#acceptance">验收标准</a>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="kicker">Lesson 03</div>
+        <h1>经典模型与优化方法</h1>
+        <p>这一课开始从“机器学习底层原理”进入“第一批真正可训练的模型”。你要学的不是几个名词，而是最核心的一条主线：数据怎样经过模型变成预测，误差怎样定义，参数怎样更新，为什么某些损失函数适合回归，某些适合分类，以及梯度下降为什么能把模型一步步推向更好的解。</p>
+      </section>
+
+      <section class="content">
+        <h2 id="problem">本课解决什么问题</h2>
+        <p>很多人学机器学习时，会把线性回归、逻辑回归、交叉熵、梯度下降、正则化这些内容拆开记忆。这样学，后面一碰到神经网络就会断层。因为神经网络并没有推翻这些思想，而是把它们推广到了更复杂的参数空间。</p>
+        <p>这一课要把经典模型背后的统一训练逻辑讲透。你需要真正理解下面几个问题：</p>
+        <ul>
+          <li>模型到底是在学一个什么函数。</li>
+          <li>为什么回归和分类不能用完全一样的输出形式。</li>
+          <li>损失函数到底在惩罚什么。</li>
+          <li>梯度为什么能告诉我们参数往哪个方向改。</li>
+          <li>为什么会过拟合，以及正则化为什么能缓解它。</li>
+        </ul>
+
+        <h2 id="goals">学习目标</h2>
+        <ul>
+          <li>能从零解释线性回归和逻辑回归的建模方式。</li>
+          <li>能讲清最小二乘、均方误差、交叉熵损失各自适用于什么任务。</li>
+          <li>能用公式说明梯度下降如何更新参数。</li>
+          <li>能把 Sigmoid、概率输出、决策边界三者联系起来。</li>
+          <li>能区分 Batch、SGD、Mini-batch 的训练差异。</li>
+          <li>能说明 L1、L2 正则化分别在抑制什么问题。</li>
+          <li>能对一个简单二分类任务写出最小实现并解释每一步。</li>
+        </ul>
+
+        <h2 id="symbols">公式符号表</h2>
+        <table>
+          <thead>
+            <tr><th>符号</th><th>含义</th><th>典型形状</th><th>你要注意什么</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>x</code></td><td>单个样本的特征向量</td><td><code>d \times 1</code></td><td>包含 <code>d</code> 个输入特征</td></tr>
+            <tr><td><code>x^{(i)}</code></td><td>第 <code>i</code> 个样本的特征</td><td><code>d \times 1</code></td><td>上标 <code>(i)</code> 表示样本编号，不是幂次</td></tr>
+            <tr><td><code>y</code></td><td>真实标签</td><td>标量或类别</td><td>回归中通常是连续值，分类中常是 <code>0/1</code></td></tr>
+            <tr><td><code>y_{pred}</code></td><td>模型预测值</td><td>标量</td><td>回归里可取任意实数</td></tr>
+            <tr><td><code>w</code></td><td>权重向量</td><td><code>d \times 1</code></td><td>每个特征对应一个权重</td></tr>
+            <tr><td><code>b</code></td><td>偏置项</td><td>标量</td><td>控制整体平移</td></tr>
+            <tr><td><code>z</code></td><td>线性组合结果</td><td>标量</td><td>通常 <code>z = w^T x + b</code></td></tr>
+            <tr><td><code>p</code></td><td>正类概率预测</td><td><code>[0,1]</code></td><td>逻辑回归里通常是 <code>p = \sigma(z)</code></td></tr>
+            <tr><td><code>J</code></td><td>总体损失函数</td><td>标量</td><td>训练目标就是最小化它</td></tr>
+            <tr><td><code>L</code></td><td>单样本损失</td><td>标量</td><td>常先定义单样本，再求整体平均</td></tr>
+            <tr><td><code>N</code></td><td>样本数量</td><td>整数</td><td>平均损失时常要除以 <code>N</code></td></tr>
+            <tr><td><code>\alpha</code></td><td>学习率</td><td>正标量</td><td>太大震荡，太小收敛慢</td></tr>
+            <tr><td><code>\lambda</code></td><td>正则化系数</td><td>非负标量</td><td>控制对大权重的惩罚强度</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="core">核心结论</h2>
+        <div class="box">
+          <strong>核心结论：</strong>经典监督学习模型的训练，本质上是三步闭环：先用参数化函数把输入映射成预测，再用损失函数衡量预测和真实标签的差距，最后用梯度下降更新参数。线性回归、逻辑回归、后续神经网络，全部都在复用这条主线，只是输出形式、损失函数和函数复杂度不同。
+        </div>
+
+        <h2 id="why-classic">为什么先学经典模型</h2>
+        <p>因为经典模型是理解后续复杂模型的最短路径。你如果连线性模型、损失函数、梯度更新都没有真正吃透，后面看到多层网络和反向传播只会觉得公式很多，但不知道它们在做什么。</p>
+        <p>从工程上看，经典模型还有三个现实意义：</p>
+        <ul>
+          <li>可解释性强，便于理解特征和预测关系。</li>
+          <li>训练速度快，是很多任务的第一版基线。</li>
+          <li>能帮助你建立“先做简单可解释基线，再上复杂模型”的正确习惯。</li>
+        </ul>
+
+        <h2 id="linear">线性回归</h2>
+        <p>线性回归解决的是连续值预测问题。它假设输入特征和输出之间可以用一个线性函数近似表示：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$y_{pred} = w^T x + b$$</div>
+        </div>
+        <p>这条公式的每个参数都必须能说清：</p>
+        <ul>
+          <li><code>x</code> 是输入特征，例如房屋面积、房龄、楼层。</li>
+          <li><code>w</code> 是各特征对应的权重，表示每个特征对预测的影响强度。</li>
+          <li><code>w^T x</code> 是加权求和，表示把所有特征影响叠加起来。</li>
+          <li><code>b</code> 是偏置，表示即使所有特征为 0，模型也允许有基础输出。</li>
+          <li><code>y_{pred}</code> 是模型给出的预测值。</li>
+        </ul>
+        <p>线性回归不是说世界一定线性，而是说我们先用线性函数做第一层近似。这个思想很重要：先建立最简单的可解释模型，再判断是否需要更复杂表达能力。</p>
+
+        <h2 id="mse">最小二乘与均方误差</h2>
+        <p>有了预测函数，还需要定义“预测错了多少”。在线性回归里，最常见的是均方误差：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$J(w,b)=\frac{1}{N}\sum_{i=1}^{N}\left(y_{pred}^{(i)}-y^{(i)}\right)^2$$</div>
+        </div>
+        <p>这里每个量的意义如下：</p>
+        <ul>
+          <li><code>y^{(i)}</code> 是第 <code>i</code> 个样本的真实值。</li>
+          <li><code>y_{pred}^{(i)}</code> 是模型对第 <code>i</code> 个样本的预测。</li>
+          <li><code>y_{pred}^{(i)} - y^{(i)}</code> 是残差，也就是预测误差。</li>
+          <li>平方操作的作用是避免正负误差互相抵消，并放大大误差。</li>
+          <li><code>\frac{1}{N}</code> 表示对所有样本取平均，让损失尺度更稳定。</li>
+        </ul>
+        <p>“最小二乘”这个名字来自于最小化所有残差平方和。为什么不用绝对值误差起步？因为平方形式在数学上更平滑，求导和优化更方便，这也是它长期成为基础教材核心的原因之一。</p>
+
+        <h2 id="gradient-descent">梯度下降</h2>
+        <p>有了损失函数之后，训练问题就变成：如何找到一组更好的 <code>w</code> 和 <code>b</code>，让 <code>J(w,b)</code> 尽量小。梯度下降给出的答案是：看损失对参数的变化方向，然后朝着让损失下降的方向迈一小步。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$w \leftarrow w - \alpha \frac{\partial J}{\partial w}$$</div>
+          <div class="equation-main">$$b \leftarrow b - \alpha \frac{\partial J}{\partial b}$$</div>
+        </div>
+        <p>参数解释：</p>
+        <ul>
+          <li><code>\frac{\partial J}{\partial w}</code> 是损失对权重的梯度，告诉我们权重微小变化会让损失怎样变化。</li>
+          <li><code>\frac{\partial J}{\partial b}</code> 是损失对偏置的梯度。</li>
+          <li><code>\alpha</code> 是学习率，决定每次更新步子有多大。</li>
+          <li>减号表示朝“损失下降”的方向更新。</li>
+        </ul>
+        <p>可以把梯度理解成山坡的坡度。当前点越陡，说明往某个方向下去损失降得越快；学习率就是你每一步迈多远。</p>
+
+        <h2 id="classification">分类问题与逻辑回归</h2>
+        <p>如果任务不是预测一个连续值，而是判断“是/否”“正类/负类”，就不能直接把任意实数当成输出。因为分类需要的不是一个没有边界的数，而是某种可以解释为概率或倾向的输出。</p>
+        <p>逻辑回归先保留线性部分：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$z = w^T x + b$$</div>
+        </div>
+        <p>然后再把 <code>z</code> 经过 Sigmoid 函数映射到 <code>0</code> 到 <code>1</code> 之间：</p>
+
+        <h2 id="sigmoid">Sigmoid 与概率输出</h2>
+        <div class="equation-block">
+          <div class="equation-main">$$p = \sigma(z)=\frac{1}{1+e^{-z}}$$</div>
+          <div class="equation-note">这里的 <code>p</code> 可以理解为样本属于正类的预测概率</div>
+        </div>
+        <p>这条公式要逐项理解：</p>
+        <ul>
+          <li><code>z</code> 是线性层输出，可以是任意实数。</li>
+          <li><code>e^{-z}</code> 是指数项，用来构造平滑的非线性映射。</li>
+          <li><code>\sigma(z)</code> 会把任意实数压缩到 <code>(0,1)</code> 区间。</li>
+          <li>当 <code>z</code> 很大时，<code>p</code> 接近 1，表示更偏向正类。</li>
+          <li>当 <code>z</code> 很小时，<code>p</code> 接近 0，表示更偏向负类。</li>
+        </ul>
+        <table>
+          <thead>
+            <tr><th><code>z</code></th><th><code>\sigma(z)</code></th><th>含义</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>-4</td><td>约 0.018</td><td>非常偏向负类</td></tr>
+            <tr><td>0</td><td>0.5</td><td>模型没有明显倾向</td></tr>
+            <tr><td>4</td><td>约 0.982</td><td>非常偏向正类</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="decision-boundary">决策边界</h2>
+        <p>在二分类里，我们通常会设一个阈值，例如 <code>0.5</code>：</p>
+        <ul>
+          <li>如果 <code>p \ge 0.5</code>，判为正类。</li>
+          <li>如果 <code>p &lt; 0.5</code>，判为负类。</li>
+        </ul>
+        <p>由于 Sigmoid 在 <code>z = 0</code> 时输出正好是 <code>0.5</code>，所以决策边界本质上就是：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$w^T x + b = 0$$</div>
+        </div>
+        <p>这表示输入空间中一条分界面。边界一侧更倾向正类，另一侧更倾向负类。</p>
+
+        <h2 id="cross-entropy">交叉熵损失</h2>
+        <p>逻辑回归为什么不用均方误差做主损失？因为分类任务更自然的目标是让正确类别的概率尽量高。交叉熵损失正是围绕“概率预测是否把正确标签压到足够高”来设计的。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$L = -\left[y\log p + (1-y)\log(1-p)\right]$$</div>
+        </div>
+        <p>逐项解释：</p>
+        <ul>
+          <li><code>y</code> 是真实标签，只取 <code>0</code> 或 <code>1</code>。</li>
+          <li><code>p</code> 是模型预测为正类的概率。</li>
+          <li>如果真实标签 <code>y=1</code>，损失会变成 <code>-\log p</code>，意味着 <code>p</code> 越大越好。</li>
+          <li>如果真实标签 <code>y=0</code>，损失会变成 <code>-\log(1-p)</code>，意味着 <code>p</code> 越小越好。</li>
+        </ul>
+        <table>
+          <thead>
+            <tr><th>真实标签</th><th>预测概率</th><th>损失直觉</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>1</td><td>0.95</td><td>损失很小，说明预测正确且自信</td></tr>
+            <tr><td>1</td><td>0.55</td><td>损失中等，说明方向对但不够自信</td></tr>
+            <tr><td>1</td><td>0.05</td><td>损失很大，说明预测严重错误</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="derivation">关键梯度推导</h2>
+        <p>逻辑回归最关键的一步，是理解为什么最后梯度会收敛成一个非常简洁的形式。先给出链条：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$z = w^T x + b$$</div>
+          <div class="equation-main">$$p = \sigma(z)$$</div>
+          <div class="equation-main">$$L = -\left[y\log p + (1-y)\log(1-p)\right]$$</div>
+        </div>
+        <p>对单样本来说，最后可以推到：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$\frac{\partial L}{\partial w} = (p-y)x$$</div>
+          <div class="equation-main">$$\frac{\partial L}{\partial b} = p-y$$</div>
+        </div>
+        <p>这里的意义必须真正看懂：</p>
+        <ul>
+          <li><code>p-y</code> 是“预测概率与真实标签的偏差”。</li>
+          <li>如果模型把正类概率预测得过高，<code>p-y</code> 会偏正，参数会往减小该倾向的方向调。</li>
+          <li>如果模型把正类概率预测得过低，<code>p-y</code> 会偏负，参数会往增加该倾向的方向调。</li>
+          <li><code>x</code> 出现在梯度里，表示特征值越大，该特征对这次更新的影响越大。</li>
+        </ul>
+        <div class="box">
+          <strong>你要记住的不是死公式，而是物理直觉：</strong>模型当前预测和真实标签差多少，就按这个误差强度，沿着特征方向去修正权重。
+        </div>
+
+        <h2 id="batch-sgd">Batch / SGD / Mini-batch</h2>
+        <p>计算梯度时，不同训练方式的区别在于“一次用多少样本来估计梯度”。</p>
+        <table>
+          <thead>
+            <tr><th>方式</th><th>一次看多少样本</th><th>特点</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Batch</td><td>全部样本</td><td>梯度稳定，但每次更新慢</td></tr>
+            <tr><td>SGD</td><td>单个样本</td><td>更新快但噪声大，曲线抖动明显</td></tr>
+            <tr><td>Mini-batch</td><td>小批量样本</td><td>兼顾效率与稳定性，是最常见选择</td></tr>
+          </tbody>
+        </table>
+        <p>从直觉上说：</p>
+        <ul>
+          <li>Batch 像“先看完整个班级成绩，再决定教学策略”。</li>
+          <li>SGD 像“看一个学生就立刻改策略”，反应快但容易偏。</li>
+          <li>Mini-batch 像“先看一小组学生”，是工程上最平衡的做法。</li>
+        </ul>
+
+        <h2 id="regularization">L1 / L2 正则化</h2>
+        <p>如果模型在训练集上效果很好，但换到新数据就变差，通常说明过拟合。正则化的思想，是在原损失之外，对“权重过大”施加额外惩罚。</p>
+        <p>L2 正则化常写成：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$J_{reg} = J + \lambda \sum_j w_j^2$$</div>
+        </div>
+        <p>参数意义：</p>
+        <ul>
+          <li><code>J</code> 是原始任务损失。</li>
+          <li><code>\lambda</code> 控制正则化强度。</li>
+          <li><code>\sum_j w_j^2</code> 惩罚过大的权重。</li>
+        </ul>
+        <p>L1 正则化常写成：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$J_{reg} = J + \lambda \sum_j |w_j|$$</div>
+        </div>
+        <table>
+          <thead>
+            <tr><th>正则化</th><th>主要效果</th><th>更常见的用途</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>L1</td><td>更容易把部分权重压到 0</td><td>特征选择、稀疏解</td></tr>
+            <tr><td>L2</td><td>整体压小权重但不一定变 0</td><td>抑制过拟合、训练更平滑</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="metrics">评估指标</h2>
+        <p>训练损失小，不代表业务指标一定好。尤其在分类任务里，不能只看准确率。</p>
+        <table>
+          <thead>
+            <tr><th>指标</th><th>含义</th><th>适合什么时候重点看</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Accuracy</td><td>预测正确的总体比例</td><td>类别分布较均衡时</td></tr>
+            <tr><td>Precision</td><td>预测为正的样本里，真正为正的比例</td><td>误报代价高时</td></tr>
+            <tr><td>Recall</td><td>真实为正的样本里，被找出来的比例</td><td>漏报代价高时</td></tr>
+            <tr><td>F1</td><td>Precision 与 Recall 的综合指标</td><td>两者都重要时</td></tr>
+          </tbody>
+        </table>
+        <p>例如欺诈检测、医疗筛查、风险预警这类场景，漏掉一个正类的代价通常很高，所以 Recall 往往比单纯 Accuracy 更关键。</p>
+
+        <h2 id="hand-calc">手算示例</h2>
+        <p>下面用一个最小逻辑回归样例手算一次，让你真正看懂参数更新。</p>
+        <p>设单个样本：</p>
+        <ul>
+          <li><code>x = [2, 1]^T</code></li>
+          <li><code>y = 1</code></li>
+          <li><code>w = [0.2, -0.1]^T</code></li>
+          <li><code>b = 0</code></li>
+          <li><code>\alpha = 0.1</code></li>
+        </ul>
+        <p>第一步，算线性输出：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$z = w^T x + b = 0.2\times 2 + (-0.1)\times 1 + 0 = 0.3$$</div>
+        </div>
+        <p>第二步，算概率：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$p = \sigma(0.3) \approx 0.574$$</div>
+        </div>
+        <p>第三步，算梯度：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$p-y = 0.574 - 1 = -0.426$$</div>
+          <div class="equation-main">$$\frac{\partial L}{\partial w} = (p-y)x = -0.426[2,1]^T = [-0.852,-0.426]^T$$</div>
+          <div class="equation-main">$$\frac{\partial L}{\partial b} = -0.426$$</div>
+        </div>
+        <p>第四步，更新参数：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$w_{new} = w - 0.1\frac{\partial L}{\partial w} = [0.2,-0.1]^T - 0.1[-0.852,-0.426]^T$$</div>
+          <div class="equation-main">$$w_{new} = [0.2852,-0.0574]^T$$</div>
+          <div class="equation-main">$$b_{new} = 0 - 0.1(-0.426) = 0.0426$$</div>
+        </div>
+        <p>更新后模型更倾向于把该样本判为正类，因为这个样本真实标签是 1，而模型刚才预测得还不够高。</p>
+
+        <h2 id="implementation">最小实现</h2>
+        <p>下面给一个可以直接看懂训练闭环的最小实现：</p>
+        <pre><code>import numpy as np
+
+def sigmoid(z):
+    return 1.0 / (1.0 + np.exp(-z))
+
+X = np.array([
+    [80,  6],
+    [60,  3],
+    [120, 12],
+    [45,  2],
+], dtype=float)
+
+y = np.array([1, 0, 1, 0], dtype=float)
+
+w = np.zeros(2, dtype=float)
+b = 0.0
+lr = 0.001
+
+for epoch in range(5000):
+    z = X @ w + b
+    p = sigmoid(z)
+
+    loss = -np.mean(y * np.log(p + 1e-8) + (1 - y) * np.log(1 - p + 1e-8))
+
+    grad_w = (1 / len(X)) * (X.T @ (p - y))
+    grad_b = np.mean(p - y)
+
+    w = w - lr * grad_w
+    b = b - lr * grad_b
+
+print("w =", w)
+print("b =", b)</code></pre>
+        <p>关键语句解释：</p>
+        <ul>
+          <li><code>X @ w + b</code> 计算所有样本的线性输出。</li>
+          <li><code>sigmoid(z)</code> 把线性输出映射成概率。</li>
+          <li><code>loss</code> 是平均交叉熵损失。</li>
+          <li><code>p - y</code> 是每个样本的预测偏差。</li>
+          <li><code>X.T @ (p - y)</code> 是把所有样本的偏差按特征方向累计起来，形成权重梯度。</li>
+        </ul>
+
+        <h2 id="diagnosis">训练诊断</h2>
+        <p>训练时最常见的几种现象，要能看懂：</p>
+        <table>
+          <thead>
+            <tr><th>现象</th><th>可能原因</th><th>处理方向</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>损失几乎不下降</td><td>学习率太小、特征尺度差、模型表达不足</td><td>调学习率、做特征缩放、增加特征</td></tr>
+            <tr><td>损失剧烈震荡</td><td>学习率太大</td><td>减小学习率</td></tr>
+            <tr><td>训练集很好，验证集很差</td><td>过拟合</td><td>加正则、减特征、增数据</td></tr>
+            <tr><td>准确率高但业务效果差</td><td>类别不均衡或指标选错</td><td>看 Precision / Recall / F1</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="pitfalls">常见误区</h2>
+        <ul>
+          <li>把逻辑回归当作“不是回归而是分类，所以和回归没关系”。实际上它仍然是在做参数化函数拟合，只是输出解释不同。</li>
+          <li>认为损失下降就等于业务可用。损失只说明训练目标改善，不代表业务指标一定最好。</li>
+          <li>只记公式，不理解每个参数的物理意义。这样一遇到新模型就无法迁移。</li>
+          <li>面对分类问题只看 Accuracy。类别不平衡时，这会严重误导判断。</li>
+          <li>一上来就用复杂模型，连简单可解释基线都没有。这样你无法知道复杂模型到底带来了什么增益。</li>
+        </ul>
+
+        <h2 id="task">练习任务</h2>
+        <div class="box task"><strong>任务 1：</strong>用自己的话解释线性回归和逻辑回归的共同点与差异。</div>
+        <div class="box task"><strong>任务 2：</strong>说明均方误差为什么更适合回归，而交叉熵为什么更适合二分类。</div>
+        <div class="box task"><strong>任务 3：</strong>给定一个二分类样本，手算一次逻辑回归的前向传播和一次参数更新。</div>
+        <div class="box task"><strong>任务 4：</strong>比较 L1 和 L2 正则化的作用差异，并举一个适用场景。</div>
+
+        <h2 id="answers">参考答案</h2>
+        <p><strong>任务 1 参考答案：</strong>二者共同点在于都先做线性组合 <code>w^T x + b</code>，再根据损失函数训练参数。差异在于线性回归直接输出连续值，逻辑回归会把线性输出再经过 Sigmoid 压到 <code>0</code> 到 <code>1</code> 之间，用作分类概率。</p>
+        <p><strong>任务 2 参考答案：</strong>回归任务关注数值偏差大小，均方误差直接惩罚预测值和真实值的距离；二分类任务关注正确类别概率是否足够高，交叉熵直接惩罚“把正确标签概率压低”的行为，因此更符合分类目标。</p>
+        <p><strong>任务 3 参考答案：</strong>手算步骤必须包含：先算 <code>z = w^T x + b</code>，再算 <code>p = \sigma(z)</code>，然后求 <code>p-y</code>，再根据 <code>\frac{\partial L}{\partial w} = (p-y)x</code> 和 <code>\frac{\partial L}{\partial b}=p-y</code> 更新参数。</p>
+        <p><strong>任务 4 参考答案：</strong>L1 更容易得到稀疏解，适合想压掉无关特征时使用；L2 更倾向整体缩小权重，适合大多数需要平滑抑制过拟合的场景。</p>
+
+        <h2 id="review">课后复盘</h2>
+        <ol>
+          <li>为什么说线性回归、逻辑回归和神经网络共享同一条训练主线？</li>
+          <li>为什么分类问题不能直接照搬回归输出？</li>
+          <li>交叉熵损失的真正惩罚对象是什么？</li>
+          <li>为什么梯度能指导参数更新方向？</li>
+          <li>什么时候不能只看 Accuracy？</li>
+          <li>为什么经典模型是后续深度学习的基础，而不是被淘汰的旧知识？</li>
+        </ol>
+
+        <h2 id="acceptance">验收标准</h2>
+        <ul>
+          <li>能独立写出线性回归和逻辑回归的核心公式，并解释每个参数意义。</li>
+          <li>能说明均方误差与交叉熵分别适配什么任务。</li>
+          <li>能手算一次简单逻辑回归的前向与更新。</li>
+          <li>能解释学习率、正则化、评估指标对训练结果的影响。</li>
+          <li>能把本课知识迁移到下一课的神经网络与反向传播。</li>
+        </ul>
+
+        <div class="next">下一课：<a href="04-ai-cli.html">神经网络与反向传播</a></div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI 内部培训教程</title>
+  <style>
+    :root {
+      --bg: #f6f1e8;
+      --panel: #fffaf1;
+      --ink: #24211c;
+      --muted: #70695d;
+      --line: #ddd1bf;
+      --accent: #a64220;
+      --accent-2: #1c6b5a;
+      --accent-3: #d99a2b;
+      --code: #1f2a2a;
+      --shadow: 0 18px 45px rgba(69, 49, 23, 0.14);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      font-family: "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      background:
+        radial-gradient(circle at 12% 12%, rgba(217, 154, 43, 0.22), transparent 28%),
+        radial-gradient(circle at 88% 8%, rgba(28, 107, 90, 0.18), transparent 24%),
+        linear-gradient(135deg, #f8f0df 0%, #f3eee7 52%, #eaf0eb 100%);
+      line-height: 1.75;
+    }
+
+    .shell {
+      width: min(1180px, calc(100% - 36px));
+      margin: 0 auto;
+      padding: 34px 0 64px;
+    }
+
+    .hero {
+      position: relative;
+      overflow: hidden;
+      border: 1px solid rgba(36, 33, 28, 0.12);
+      border-radius: 30px;
+      background: rgba(255, 250, 241, 0.82);
+      box-shadow: var(--shadow);
+      padding: 54px;
+    }
+
+    .hero::after {
+      content: "";
+      position: absolute;
+      right: -120px;
+      top: -120px;
+      width: 320px;
+      height: 320px;
+      border-radius: 50%;
+      background: repeating-linear-gradient(45deg, rgba(166, 66, 32, 0.16) 0 8px, transparent 8px 18px);
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      gap: 8px;
+      align-items: center;
+      color: var(--accent);
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      margin: 14px 0 16px;
+      max-width: 820px;
+      font-size: clamp(38px, 7vw, 76px);
+      line-height: 0.98;
+      letter-spacing: -0.06em;
+    }
+
+    .lead {
+      max-width: 760px;
+      color: var(--muted);
+      font-size: 20px;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-top: 30px;
+    }
+
+    a.button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 46px;
+      padding: 0 18px;
+      border-radius: 999px;
+      color: #fff;
+      background: var(--accent);
+      text-decoration: none;
+      font-weight: 700;
+    }
+
+    a.button.secondary {
+      color: var(--ink);
+      background: transparent;
+      border: 1px solid var(--line);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1.1fr 0.9fr;
+      gap: 24px;
+      margin-top: 26px;
+    }
+
+    .card {
+      border: 1px solid rgba(36, 33, 28, 0.12);
+      border-radius: 24px;
+      background: rgba(255, 250, 241, 0.78);
+      box-shadow: 0 12px 28px rgba(69, 49, 23, 0.08);
+      padding: 26px;
+    }
+
+    h2 {
+      margin: 0 0 14px;
+      font-size: 28px;
+      letter-spacing: -0.03em;
+    }
+
+    h3 {
+      margin: 22px 0 8px;
+      font-size: 19px;
+    }
+
+    .module-list {
+      display: grid;
+      gap: 12px;
+      padding: 0;
+      margin: 18px 0 0;
+      list-style: none;
+    }
+
+    .module-list li {
+      display: grid;
+      grid-template-columns: 56px 1fr;
+      gap: 14px;
+      padding: 16px;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: rgba(255, 255, 255, 0.42);
+    }
+
+    .num {
+      width: 46px;
+      height: 46px;
+      display: grid;
+      place-items: center;
+      border-radius: 14px;
+      color: #fff;
+      background: var(--accent-2);
+      font-weight: 800;
+    }
+
+    .module-list strong { display: block; font-size: 17px; }
+    .module-list span { color: var(--muted); font-size: 14px; }
+
+    .meta {
+      display: grid;
+      gap: 12px;
+      margin-top: 12px;
+    }
+
+    .meta div {
+      padding: 14px 16px;
+      border-left: 4px solid var(--accent-3);
+      background: rgba(255, 255, 255, 0.38);
+      border-radius: 12px;
+    }
+
+    .toc a {
+      display: block;
+      padding: 12px 0;
+      color: var(--ink);
+      text-decoration: none;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .toc a:hover { color: var(--accent); }
+
+    .note {
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    @media (max-width: 820px) {
+      .hero { padding: 34px 24px; }
+      .grid { grid-template-columns: 1fr; }
+      .module-list li { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <section class="hero">
+      <div class="eyebrow">AI Internal Training</div>
+      <h1>AI 内部培训教程</h1>
+      <p class="lead">这不是公众号文章合集，而是一套从底层原理到工程落地的内部培训教材。目标不是让人记住名词，而是让人真正理解模型怎么工作、为什么会出错、如何进入工作流，以及怎样把 AI 系统稳定上线。</p>
+      <div class="hero-actions">
+        <a class="button" href="chapters/01-ai-foundation.html">开始第一课</a>
+        <a class="button secondary" href="AI完全入门指南_完整版.html">查看旧版完整稿</a>
+      </div>
+    </section>
+
+    <section class="grid">
+      <article class="card">
+        <h2>教材主线</h2>
+        <ul class="module-list">
+          <li><div class="num">01</div><div><strong><a href="chapters/01-ai-foundation.html">AI 基础认知</a></strong><span>先建立统一语言：AI、LLM、上下文、幻觉、能力边界和工作流价值。</span></div></li>
+          <li><div class="num">02</div><div><strong><a href="chapters/02-model-evolution.html">机器学习底层原理</a></strong><span>从数据、特征、标签、模型、损失函数、训练、泛化开始，把机器学习真正讲透，建立后续神经网络和大模型的基础。</span></div></li>
+          <li><div class="num">03</div><div><strong><a href="chapters/03-context-engineering.html">经典模型与优化方法</a></strong><span>从线性回归、逻辑回归、Sigmoid、交叉熵、梯度下降到正则化，把经典监督学习的训练逻辑讲清楚。</span></div></li>
+          <li><div class="num">04</div><div><strong><a href="chapters/04-ai-cli.html">神经网络与反向传播</a></strong><span>从单个神经元、多层网络、激活函数到链式法则与反向传播，真正理解深度学习为何能训练起来。</span></div></li>
+          <li><div class="num">05</div><div><strong><a href="chapters/05-agent-workflow.html">经典深度学习架构</a></strong><span>系统理解 CNN、RNN、LSTM、Seq2Seq 与 Attention 的演化逻辑，知道不同架构分别适合什么数据与任务。</span></div></li>
+          <li><div class="num">06</div><div><strong><a href="chapters/06-rag-knowledge-base.html">语言模型底层原理</a></strong><span>从 Token、词表、Embedding、位置编码、上下文窗口、训练目标到采样机制，真正理解文本如何进入大模型。</span></div></li>
+          <li><div class="num">07</div><div><strong><a href="chapters/07-ai-engineering-eval.html">Transformer 与大模型演化</a></strong><span>系统讲清 Self-Attention、QKV、多头注意力、残差、LayerNorm，以及预训练、SFT、对齐和规模增强的完整路线。</span></div></li>
+          <li><div class="num">08</div><div><strong><a href="chapters/08-team-practice.html">Prompt 与 Context Engineering</a></strong><span>系统讲清任务建模、上下文组织、输出约束、Few-shot 示例、失败模式和可复用模板，让模型输出更稳定。</span></div></li>
+          <li><div class="num">09</div><div><strong><a href="chapters/09-tool-calling-ai-cli.html">工具调用与 AI CLI</a></strong><span>系统讲清模型如何通过结构化协议请求工具、运行时如何在权限边界内执行动作，以及 AI CLI 为什么本质上是受控任务执行系统。</span></div></li>
+          <li><div class="num">10</div><div><strong><a href="chapters/10-agent-workflow.html">Agent 与 Workflow</a></strong><span>系统讲清智能体如何在多轮状态中持续决策、任务如何拆分调度、多 Agent 如何交接协作，以及 Workflow 如何防止系统失控。</span></div></li>
+          <li><div class="num">11</div><div><strong><a href="chapters/11-rag-knowledge-systems.html">RAG 与知识库系统</a></strong><span>系统讲清外部知识如何入库、切分、向量化、召回、重排并进入生成过程，以及一个真正可上线的知识库系统需要哪些治理层。</span></div></li>
+          <li><div class="num">12</div><div><strong><a href="chapters/12-ai-application-engineering.html">AI 应用工程化</a></strong><span>系统讲清 AI 产品如何从能力演示走向生产系统，包括评估、监控、成本、时延、安全、灰度发布与人工兜底等关键工程机制。</span></div></li>
+          <li><div class="num">13</div><div><strong><a href="chapters/13-team-practice-and-case-review.html">团队实践与案例复盘</a></strong><span>系统讲清 AI 项目在团队中的角色分工、工作流、治理规范、资产沉淀和复盘机制，把整套课程真正落回组织实践。</span></div></li>
+        </ul>
+      </article>
+
+      <aside class="card">
+        <h2>学习方式</h2>
+        <div class="meta">
+          <div><strong>学习顺序</strong><br>先学模型底层，再学能力演化，再学上下文组织、工具连接、任务系统、知识接入，最后学工程化与团队落地。</div>
+          <div><strong>验收方式</strong><br>不以“看完”为标准，而以能否讲清原理、完成任务、识别风险、设计工作流为标准。</div>
+          <div><strong>课程定位</strong><br>这是一套教材型培训内容，不追求轻松扫读，而追求真正建立判断力和实践能力。</div>
+        </div>
+
+        <h3>课程目录</h3>
+        <nav class="toc">
+          <a href="chapters/01-ai-foundation.html">第 1 课：AI 基础认知</a>
+          <a href="chapters/02-model-evolution.html">第 2 课：机器学习底层原理</a>
+          <a href="chapters/03-context-engineering.html">第 3 课：经典模型与优化方法</a>
+          <a href="chapters/04-ai-cli.html">第 4 课：神经网络与反向传播</a>
+          <a href="chapters/05-agent-workflow.html">第 5 课：经典深度学习架构</a>
+          <a href="chapters/06-rag-knowledge-base.html">第 6 课：语言模型底层原理</a>
+          <a href="chapters/07-ai-engineering-eval.html">第 7 课：Transformer 与大模型演化</a>
+          <a href="chapters/08-team-practice.html">第 8 课：Prompt 与 Context Engineering</a>
+          <a href="chapters/09-tool-calling-ai-cli.html">第 9 课：工具调用与 AI CLI</a>
+          <a href="chapters/10-agent-workflow.html">第 10 课：Agent 与 Workflow</a>
+          <a href="chapters/11-rag-knowledge-systems.html">第 11 课：RAG 与知识库系统</a>
+          <a href="chapters/12-ai-application-engineering.html">第 12 课：AI 应用工程化</a>
+          <a href="chapters/13-team-practice-and-case-review.html">第 13 课：团队实践与案例复盘</a>
+          <a href="AI完全入门指南_完整版.html">参考资料：旧版完整长文</a>
+        </nav>
+        <p class="note">主学习路径以 13 个课程章节为准。旧版完整 HTML 仅作为补充参考，新版将逐步按教材标准重写各章。</p>
+      </aside>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>第 4 课：神经网络与反向传播</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+  <script defer src="../assets/vendor/katex/katex.min.js"></script>
+  <script defer src="../assets/vendor/katex/auto-render.min.js"></script>
+  <script defer>
+    document.addEventListener("DOMContentLoaded", function () {
+      renderMathInElement(document.body, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "\\[", right: "\\]", display: true },
+          { left: "$", right: "$", display: false },
+          { left: "\\(", right: "\\)", display: false }
+        ],
+        throwOnError: false
+      });
+    });
+  </script>
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <a href="../index.html">返回课程首页</a>
+      <a href="#problem">本课解决什么问题</a>
+      <a href="#goals">学习目标</a>
+      <a href="#symbols">公式符号表</a>
+      <a href="#core">核心结论</a>
+      <a href="#why">为什么需要神经网络</a>
+      <a href="#neuron">单个神经元</a>
+      <a href="#network">多层网络结构</a>
+      <a href="#activation">激活函数</a>
+      <a href="#forward">前向传播</a>
+      <a href="#loss">损失函数</a>
+      <a href="#chain-rule">链式法则</a>
+      <a href="#backprop">反向传播</a>
+      <a href="#matrix">矩阵形式理解</a>
+      <a href="#manual">手算反向传播</a>
+      <a href="#init">初始化与梯度问题</a>
+      <a href="#implementation">最小实现</a>
+      <a href="#diagnosis">训练诊断</a>
+      <a href="#pitfalls">常见误区</a>
+      <a href="#task">练习任务</a>
+      <a href="#answers">参考答案</a>
+      <a href="#review">课后复盘</a>
+      <a href="#acceptance">验收标准</a>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="kicker">Lesson 04</div>
+        <h1>神经网络与反向传播</h1>
+        <p>上一课你学到经典模型的训练主线，这一课要把它推广到更强的函数形式。神经网络之所以重要，不是因为名字高级，而是因为它通过多层线性变换和非线性激活，把模型从“只能学一条直线或一个线性边界”扩展成“能逼近复杂函数”。而反向传播，则是这套系统真正可训练的关键。</p>
+      </section>
+
+      <section class="content">
+        <h2 id="problem">本课解决什么问题</h2>
+        <p>很多人在学神经网络时，最容易出现两种错觉。第一种是把它神秘化，觉得它像黑箱，公式太多看不懂；第二种是把它简单化，觉得不过就是堆几层然后训练。真正的问题在于：如果没有把单神经元、前向传播、损失函数、链式法则、梯度传递这条链打通，神经网络就永远只是记住几个术语，而不是理解一套可训练系统。</p>
+        <p>这一课要把下面几个关键问题讲透：</p>
+        <ul>
+          <li>为什么单层线性模型不够，必须引入非线性激活。</li>
+          <li>一个神经网络从输入到输出到底做了什么计算。</li>
+          <li>损失是如何沿着网络层层往回传的。</li>
+          <li>链式法则为什么能把“整体误差”分摊到每一层参数上。</li>
+          <li>为什么深层网络会遇到梯度消失、梯度爆炸和初始化问题。</li>
+        </ul>
+
+        <h2 id="goals">学习目标</h2>
+        <ul>
+          <li>能独立解释单个神经元的计算过程。</li>
+          <li>能说明多层网络为什么必须有非线性激活函数。</li>
+          <li>能写出前向传播的层级公式，并解释每个量的意义。</li>
+          <li>能用链式法则推导关键梯度。</li>
+          <li>能解释反向传播为什么高效，而不是逐参数瞎试。</li>
+          <li>能手算一个两层网络的前向和反向传播。</li>
+          <li>能识别初始化、激活函数和学习率带来的典型训练问题。</li>
+        </ul>
+
+        <h2 id="symbols">公式符号表</h2>
+        <table>
+          <thead>
+            <tr><th>符号</th><th>含义</th><th>典型形状</th><th>要点</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>x</code></td><td>输入特征向量</td><td><code>d \times 1</code></td><td>单个样本输入</td></tr>
+            <tr><td><code>W^{[l]}</code></td><td>第 <code>l</code> 层权重矩阵</td><td><code>n_l \times n_{l-1}</code></td><td>把上一层映射到当前层</td></tr>
+            <tr><td><code>b^{[l]}</code></td><td>第 <code>l</code> 层偏置向量</td><td><code>n_l \times 1</code></td><td>当前层每个神经元对应一个偏置</td></tr>
+            <tr><td><code>z^{[l]}</code></td><td>第 <code>l</code> 层线性输出</td><td><code>n_l \times 1</code></td><td>也叫 pre-activation</td></tr>
+            <tr><td><code>a^{[l]}</code></td><td>第 <code>l</code> 层激活输出</td><td><code>n_l \times 1</code></td><td>作为下一层输入</td></tr>
+            <tr><td><code>\phi</code></td><td>激活函数</td><td>函数</td><td>常见有 Sigmoid、Tanh、ReLU</td></tr>
+            <tr><td><code>y</code></td><td>真实标签</td><td>标量或向量</td><td>由任务决定</td></tr>
+            <tr><td><code>y_{pred}</code></td><td>模型输出</td><td>标量或向量</td><td>最末层输出</td></tr>
+            <tr><td><code>L</code></td><td>单样本损失</td><td>标量</td><td>衡量预测和标签差距</td></tr>
+            <tr><td><code>\delta^{[l]}</code></td><td>第 <code>l</code> 层误差信号</td><td><code>n_l \times 1</code></td><td>反向传播的核心量</td></tr>
+            <tr><td><code>\eta</code></td><td>学习率</td><td>正标量</td><td>决定更新步长</td></tr>
+            <tr><td><code>\odot</code></td><td>逐元素乘法</td><td>运算符</td><td>常用于激活函数导数作用到误差信号</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="core">核心结论</h2>
+        <div class="box">
+          <strong>核心结论：</strong>神经网络训练本质上仍然是“前向计算预测，反向传播梯度，参数更新降损失”。与经典线性模型相比，真正新增的关键只有两件事：一是多层结构，二是非线性激活。反向传播并不是一套神秘的新数学，它只是把链式法则系统化地应用到多层复合函数上。
+        </div>
+
+        <h2 id="why">为什么需要神经网络</h2>
+        <p>如果一个模型只有线性层，那么无论叠多少层，最后仍然可以合成一个新的线性变换：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$W^{[2]}(W^{[1]}x+b^{[1]}) + b^{[2]} = W'x + b'$$</div>
+        </div>
+        <p>这意味着：如果没有非线性激活，多层网络并不会真正提升表达能力。它只是把同一个线性模型写得更复杂。因此，神经网络要变得强，必须在层与层之间加入非线性。</p>
+
+        <h2 id="neuron">单个神经元</h2>
+        <p>单个神经元可以看成“线性变换 + 非线性激活”的组合：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$z = w^T x + b$$</div>
+          <div class="equation-main">$$a = \phi(z)$$</div>
+        </div>
+        <p>参数解释：</p>
+        <ul>
+          <li><code>x</code> 是输入特征。</li>
+          <li><code>w</code> 是权重，决定每个输入的影响程度。</li>
+          <li><code>b</code> 是偏置，决定整体平移。</li>
+          <li><code>z</code> 是线性组合结果。</li>
+          <li><code>\phi(z)</code> 是激活函数输出，也就是该神经元真正对外传递的值。</li>
+        </ul>
+
+        <h2 id="network">多层网络结构</h2>
+        <p>把多个神经元并排放在一层，再把多层串起来，就得到多层前馈神经网络。对第 <code>l</code> 层来说：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$z^{[l]} = W^{[l]} a^{[l-1]} + b^{[l]}$$</div>
+          <div class="equation-main">$$a^{[l]} = \phi(z^{[l]})$$</div>
+        </div>
+        <p>这说明一层的计算永远是统一模板：先做线性组合，再过激活函数。整张网络不过是在重复这个模板。</p>
+
+        <h2 id="activation">激活函数</h2>
+        <p>激活函数的核心任务，是给网络引入非线性。常见函数如下：</p>
+
+        <h3>Sigmoid</h3>
+        <div class="equation-block">
+          <div class="equation-main">$$\sigma(z)=\frac{1}{1+e^{-z}}$$</div>
+        </div>
+        <p>优点是输出可解释为概率，缺点是在两端容易梯度很小。</p>
+
+        <h3>Tanh</h3>
+        <div class="equation-block">
+          <div class="equation-main">$$\tanh(z)=\frac{e^z-e^{-z}}{e^z+e^{-z}}$$</div>
+        </div>
+        <p>输出范围是 <code>(-1,1)</code>，以 0 为中心，通常比 Sigmoid 更适合隐藏层，但也会饱和。</p>
+
+        <h3>ReLU</h3>
+        <div class="equation-block">
+          <div class="equation-main">$$\mathrm{ReLU}(z)=\max(0,z)$$</div>
+        </div>
+        <p>ReLU 在深层网络中非常常见，因为正区间梯度稳定、计算简单。但负区间梯度为 0，也会出现“死亡 ReLU”问题。</p>
+
+        <table>
+          <thead>
+            <tr><th>函数</th><th>输出范围</th><th>优点</th><th>典型风险</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Sigmoid</td><td><code>(0,1)</code></td><td>适合概率输出</td><td>饱和区梯度小</td></tr>
+            <tr><td>Tanh</td><td><code>(-1,1)</code></td><td>中心在 0 附近</td><td>同样会饱和</td></tr>
+            <tr><td>ReLU</td><td><code>[0,+\infty)</code></td><td>简单高效，训练深网更稳</td><td>负区间可能失活</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="forward">前向传播</h2>
+        <p>前向传播就是按网络结构从前往后算一遍，把输入一步步变成预测。以一个两层网络为例：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$z^{[1]} = W^{[1]}x + b^{[1]}$$</div>
+          <div class="equation-main">$$a^{[1]} = \mathrm{ReLU}(z^{[1]})$$</div>
+          <div class="equation-main">$$z^{[2]} = W^{[2]}a^{[1]} + b^{[2]}$$</div>
+          <div class="equation-main">$$y_{pred} = \sigma(z^{[2]})$$</div>
+        </div>
+        <p>它的含义是：</p>
+        <ul>
+          <li>第一层先从输入抽出中间表示。</li>
+          <li>中间表示经过非线性后，变成更有表达力的特征。</li>
+          <li>最后一层把这些中间特征映射成输出概率。</li>
+        </ul>
+
+        <h2 id="loss">损失函数</h2>
+        <p>损失函数决定模型到底在优化什么。回归任务常见均方误差：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$L = \frac{1}{N}\sum (y_{pred} - y)^2$$</div>
+        </div>
+        <p>二分类常见交叉熵：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$L = -\frac{1}{N}\sum [y\log(y_{pred}) + (1-y)\log(1-y_{pred})]$$</div>
+        </div>
+        <p>对于 Sigmoid 输出层，交叉熵有一个非常重要的简化：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$\frac{\partial L}{\partial z^{[2]}} = y_{pred} - y$$</div>
+        </div>
+        <p>这个结果极其关键，因为它让输出层的梯度形式非常整洁。</p>
+
+        <h2 id="chain-rule">链式法则</h2>
+        <p>神经网络是复合函数。只要是复合函数，求导就靠链式法则。假设：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$L = L(a), \quad a = \phi(z), \quad z = wx+b$$</div>
+        </div>
+        <p>那么：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$\frac{\partial L}{\partial w} = \frac{\partial L}{\partial a} \cdot \frac{\partial a}{\partial z} \cdot \frac{\partial z}{\partial w}$$</div>
+        </div>
+        <p>这句话的物理含义是：参数 <code>w</code> 对最终损失的影响，不是直接看到的，而是要经过中间所有层一层层传过去。反向传播不过是把这个原则系统化应用到整张网络上。</p>
+
+        <h2 id="backprop">反向传播</h2>
+        <p>对两层网络，输出层的误差信号先算：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$\delta^{[2]} = \frac{\partial L}{\partial z^{[2]}} = y_{pred} - y$$</div>
+        </div>
+        <p>再得到输出层参数梯度：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$\frac{\partial L}{\partial W^{[2]}} = \delta^{[2]} (a^{[1]})^T$$</div>
+          <div class="equation-main">$$\frac{\partial L}{\partial b^{[2]}} = \delta^{[2]}$$</div>
+        </div>
+        <p>然后把误差往前一层传：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$\delta^{[1]} = (W^{[2]})^T \delta^{[2]} \odot \mathrm{ReLU}'(z^{[1]})$$</div>
+        </div>
+        <p>再得到第一层梯度：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$\frac{\partial L}{\partial W^{[1]}} = \delta^{[1]} x^T$$</div>
+          <div class="equation-main">$$\frac{\partial L}{\partial b^{[1]}} = \delta^{[1]}$$</div>
+        </div>
+        <p>要点在于：每一层都不需要重新从头推导损失，它只需要接收后一层传回来的误差信号，再结合本层激活函数导数和输入，算出本层梯度。</p>
+
+        <h2 id="matrix">矩阵形式理解</h2>
+        <p>为了同时处理一个 batch 的样本，我们通常用矩阵统一计算。设：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$X \in \mathbb{R}^{N \times d}$$</div>
+        </div>
+        <p>第一层前向可写为：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$Z^{[1]} = X(W^{[1]})^T + \mathbf{1}(b^{[1]})^T$$</div>
+          <div class="equation-main">$$A^{[1]} = \phi(Z^{[1]})$$</div>
+        </div>
+        <p>若第一层误差信号记为 <code>\Delta^{[1]}</code>，则：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$\frac{\partial L}{\partial W^{[1]}} = \frac{1}{N}(\Delta^{[1]})^T X$$</div>
+          <div class="equation-main">$$\frac{\partial L}{\partial b^{[1]}} = \frac{1}{N}\sum_{i=1}^{N} \Delta_i^{[1]}$$</div>
+        </div>
+        <p>矩阵写法的价值在于：它既更接近实际代码实现，也更清楚地展示了“梯度是如何由整批样本共同贡献出来的”。</p>
+
+        <h2 id="manual">手算反向传播</h2>
+        <p>下面手算一个最小两层网络，让你真正看懂误差如何往回传。</p>
+        <p>设：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$x = \begin{bmatrix}1 \\ 2\end{bmatrix}, \quad y = 1$$</div>
+          <div class="equation-main">$$W^{[1]} = \begin{bmatrix}0.1 & 0.2 \\ -0.1 & 0.3\end{bmatrix}, \quad b^{[1]} = \begin{bmatrix}0.0 \\ 0.1\end{bmatrix}$$</div>
+          <div class="equation-main">$$W^{[2]} = \begin{bmatrix}0.4 & -0.2\end{bmatrix}, \quad b^{[2]} = 0$$</div>
+        </div>
+
+        <h3>第一步：前向传播</h3>
+        <div class="equation-block">
+          <div class="equation-main">$$z^{[1]} = W^{[1]}x + b^{[1]} = \begin{bmatrix}0.5 \\ 0.6\end{bmatrix}$$</div>
+          <div class="equation-main">$$a^{[1]} = \mathrm{ReLU}(z^{[1]}) = \begin{bmatrix}0.5 \\ 0.6\end{bmatrix}$$</div>
+          <div class="equation-main">$$z^{[2]} = 0.4\times 0.5 + (-0.2)\times 0.6 = 0.08$$</div>
+          <div class="equation-main">$$y_{pred} = \sigma(0.08) \approx 0.520$$</div>
+        </div>
+
+        <h3>第二步：输出层误差</h3>
+        <div class="equation-block">
+          <div class="equation-main">$$\delta^{[2]} = y_{pred} - y = 0.520 - 1 = -0.480$$</div>
+        </div>
+
+        <h3>第三步：输出层梯度</h3>
+        <div class="equation-block">
+          <div class="equation-main">$$\frac{\partial L}{\partial W^{[2]}} = \delta^{[2]}(a^{[1]})^T = -0.480[0.5,0.6] = [-0.240,-0.288]$$</div>
+          <div class="equation-main">$$\frac{\partial L}{\partial b^{[2]}} = -0.480$$</div>
+        </div>
+
+        <h3>第四步：隐藏层误差</h3>
+        <p>先算线性部分回传：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$ (W^{[2]})^T\delta^{[2]} = \begin{bmatrix}0.4 \\ -0.2\end{bmatrix}(-0.480)=\begin{bmatrix}-0.192 \\ 0.096\end{bmatrix}$$</div>
+        </div>
+        <p>由于 <code>z^{[1]} = [0.5,0.6]^T</code> 都大于 0，所以 ReLU 导数都为 1：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$\delta^{[1]} = \begin{bmatrix}-0.192 \\ 0.096\end{bmatrix} \odot \begin{bmatrix}1 \\ 1\end{bmatrix} = \begin{bmatrix}-0.192 \\ 0.096\end{bmatrix}$$</div>
+        </div>
+
+        <h3>第五步：第一层梯度</h3>
+        <div class="equation-block">
+          <div class="equation-main">$$\frac{\partial L}{\partial W^{[1]}} = \delta^{[1]}x^T = \begin{bmatrix}-0.192 \\ 0.096\end{bmatrix}[1,2]$$</div>
+          <div class="equation-main">$$\frac{\partial L}{\partial W^{[1]}} = \begin{bmatrix}-0.192 & -0.384 \\ 0.096 & 0.192\end{bmatrix}$$</div>
+          <div class="equation-main">$$\frac{\partial L}{\partial b^{[1]}} = \begin{bmatrix}-0.192 \\ 0.096\end{bmatrix}$$</div>
+        </div>
+        <p>手算到这里，你应该已经看清：误差信号是从输出层开始，一层层乘回来，而每层参数梯度都由“本层误差信号 × 本层输入”构成。</p>
+
+        <h2 id="init">初始化与梯度问题</h2>
+        <p>神经网络不是随便初始化都能训练好。典型问题包括：</p>
+        <ul>
+          <li>权重全初始化为同一个值：不同神经元会学出相同东西，失去分工意义。</li>
+          <li>权重过大：激活很容易进入饱和区，梯度变小。</li>
+          <li>网络太深又激活不当：容易出现梯度消失或梯度爆炸。</li>
+        </ul>
+        <p>因此工程上通常会用 Xavier 初始化、He 初始化等方法，让每层信号和梯度尺度更稳定。</p>
+
+        <h2 id="implementation">最小实现</h2>
+        <pre><code>import numpy as np
+
+def relu(x):
+    return np.maximum(0, x)
+
+def relu_grad(x):
+    return (x &gt; 0).astype(float)
+
+def sigmoid(x):
+    return 1.0 / (1.0 + np.exp(-x))
+
+X = np.array([[1.0, 2.0], [2.0, 1.0], [0.5, 1.5], [3.0, 2.0]])
+y = np.array([[1.0], [1.0], [0.0], [1.0]])
+
+W1 = np.random.randn(2, 2) * 0.1
+b1 = np.zeros((1, 2))
+W2 = np.random.randn(2, 1) * 0.1
+b2 = np.zeros((1, 1))
+lr = 0.1
+
+for epoch in range(3000):
+    Z1 = X @ W1 + b1
+    A1 = relu(Z1)
+    Z2 = A1 @ W2 + b2
+    Y_pred = sigmoid(Z2)
+
+    loss = -np.mean(y * np.log(Y_pred + 1e-8) + (1 - y) * np.log(1 - Y_pred + 1e-8))
+
+    dZ2 = Y_pred - y
+    dW2 = (A1.T @ dZ2) / len(X)
+    db2 = np.mean(dZ2, axis=0, keepdims=True)
+
+    dA1 = dZ2 @ W2.T
+    dZ1 = dA1 * relu_grad(Z1)
+    dW1 = (X.T @ dZ1) / len(X)
+    db1 = np.mean(dZ1, axis=0, keepdims=True)
+
+    W2 -= lr * dW2
+    b2 -= lr * db2
+    W1 -= lr * dW1
+    b1 -= lr * db1
+
+print("loss=", loss)</code></pre>
+        <p>你要特别看清四组变量：</p>
+        <ul>
+          <li><code>Z1, A1, Z2, Y_pred</code> 是前向传播中各层的中间结果。</li>
+          <li><code>dZ2</code> 是输出层误差信号。</li>
+          <li><code>dA1, dZ1</code> 是误差往隐藏层传时的中间量。</li>
+          <li><code>dW1, db1, dW2, db2</code> 才是最终真正用于更新参数的梯度。</li>
+        </ul>
+
+        <h2 id="diagnosis">训练诊断</h2>
+        <table>
+          <thead>
+            <tr><th>现象</th><th>可能原因</th><th>处理方向</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>训练一开始就不动</td><td>学习率太小、初始化太差、激活函数大面积失活</td><td>调学习率，检查初始化和激活分布</td></tr>
+            <tr><td>loss 震荡很大</td><td>学习率太大</td><td>减小学习率</td></tr>
+            <tr><td>深层网络越训练越差</td><td>梯度消失或爆炸</td><td>改初始化、改激活、加归一化</td></tr>
+            <tr><td>训练集很好，验证集很差</td><td>过拟合</td><td>加正则、加数据、减模型复杂度</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="pitfalls">常见误区</h2>
+        <ul>
+          <li>以为多堆几层就一定更强。没有合适激活、初始化和数据，深度只会放大问题。</li>
+          <li>只会背反向传播公式，不理解每层误差信号如何传递。</li>
+          <li>把反向传播当成某种“神经网络专属魔法”。本质上它只是链式法则的高效实现。</li>
+          <li>不看中间层分布，只看最终 loss。很多训练问题其实在中间层就已经暴露。</li>
+          <li>把所有失败都归因于模型不够深，而忽视学习率、初始化、数据和损失设计。</li>
+        </ul>
+
+        <h2 id="task">练习任务</h2>
+        <div class="box task"><strong>任务 1：</strong>解释为什么没有激活函数的多层网络本质上仍然是线性模型。</div>
+        <div class="box task"><strong>任务 2：</strong>写出一个两层网络的前向传播公式，并解释每个变量含义。</div>
+        <div class="box task"><strong>任务 3：</strong>手算一个两层网络的输出层误差和第一层梯度。</div>
+        <div class="box task"><strong>任务 4：</strong>说明反向传播和链式法则之间的关系，并解释为什么它比逐参数试探高效。</div>
+
+        <h2 id="answers">参考答案</h2>
+        <p><strong>任务 1 参考答案：</strong>因为多个线性变换复合之后，仍然可以合成一个新的线性变换。如果没有激活函数，多层网络虽然写法变复杂，但表达能力没有本质提升，所以必须用非线性激活打破这种线性闭包。</p>
+        <p><strong>任务 2 参考答案：</strong>例如 <code>z^{[1]}=W^{[1]}x+b^{[1]}</code>、<code>a^{[1]}=\phi(z^{[1]})</code>、<code>z^{[2]}=W^{[2]}a^{[1]}+b^{[2]}</code>、<code>y_{pred}=\sigma(z^{[2]})</code>。其中 <code>x</code> 是输入，<code>W,b</code> 是参数，<code>z</code> 是线性输出，<code>a</code> 是激活输出。</p>
+        <p><strong>任务 3 参考答案：</strong>关键步骤是先算 <code>\delta^{[2]} = y_{pred}-y</code>，再根据 <code>\frac{\partial L}{\partial W^{[2]}}=\delta^{[2]}(a^{[1]})^T</code> 求输出层梯度，然后用 <code>\delta^{[1]}=(W^{[2]})^T\delta^{[2]}\odot \phi'(z^{[1]})</code> 继续往前传。</p>
+        <p><strong>任务 4 参考答案：</strong>反向传播本质上是把链式法则系统化应用到每一层复合函数上。它通过缓存前向中间结果，从输出层开始把误差信号逐层回传，因此能在一次前向和一次反向中同时得到所有参数梯度，比逐个参数扰动试探高效得多。</p>
+
+        <h2 id="review">课后复盘</h2>
+        <ol>
+          <li>为什么非线性激活是神经网络真正提升表达能力的关键？</li>
+          <li>前向传播和反向传播分别在解决什么问题？</li>
+          <li>为什么输出层交叉熵加 Sigmoid 会得到简洁的梯度形式？</li>
+          <li>误差信号 <code>\delta^{[l]}</code> 的物理含义是什么？</li>
+          <li>为什么初始化和激活函数选择会影响能不能训练起来？</li>
+          <li>怎样把本课知识迁移到后续 CNN、RNN、Transformer？</li>
+        </ol>
+
+        <h2 id="acceptance">验收标准</h2>
+        <ul>
+          <li>能独立写出两层网络的前向与反向传播公式。</li>
+          <li>能解释链式法则如何穿过多层结构传递梯度。</li>
+          <li>能手算一个最小网络的一轮前向与反向。</li>
+          <li>能说明 ReLU、Sigmoid、Tanh 各自的优缺点。</li>
+          <li>能识别梯度消失、梯度爆炸和初始化问题的基本表现。</li>
+        </ul>
+
+        <div class="next">下一课：<a href="05-agent-workflow.html">经典深度学习架构</a></div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

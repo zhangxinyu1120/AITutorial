@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>第 6 课：语言模型底层原理</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+  <script defer src="../assets/vendor/katex/katex.min.js"></script>
+  <script defer src="../assets/vendor/katex/auto-render.min.js"></script>
+  <script defer>
+    document.addEventListener("DOMContentLoaded", function () {
+      renderMathInElement(document.body, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "\\[", right: "\\]", display: true },
+          { left: "$", right: "$", display: false },
+          { left: "\\(", right: "\\)", display: false }
+        ],
+        throwOnError: false
+      });
+    });
+  </script>
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <a href="../index.html">返回课程首页</a>
+      <a href="#problem">本课解决什么问题</a>
+      <a href="#goals">学习目标</a>
+      <a href="#symbols">公式符号表</a>
+      <a href="#core">核心结论</a>
+      <a href="#token">Token 化</a>
+      <a href="#tokenizer">分词器为什么重要</a>
+      <a href="#vocab">词表与 ID 映射</a>
+      <a href="#embedding">Embedding</a>
+      <a href="#position">位置编码</a>
+      <a href="#context-window">上下文窗口</a>
+      <a href="#next-token">Next-token Prediction</a>
+      <a href="#training-target">训练目标与交叉熵</a>
+      <a href="#logits-softmax">Logits 与 Softmax</a>
+      <a href="#decoding">解码过程</a>
+      <a href="#sampling">采样机制</a>
+      <a href="#temperature">Temperature / Top-k / Top-p</a>
+      <a href="#minimal">最小实现思路</a>
+      <a href="#misunderstanding">常见误解</a>
+      <a href="#cases">案例拆解</a>
+      <a href="#task">练习任务</a>
+      <a href="#answers">参考答案</a>
+      <a href="#review">课后复盘</a>
+      <a href="#acceptance">验收标准</a>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="kicker">Lesson 06</div>
+        <h1>语言模型底层原理</h1>
+        <p>这一课要把“大模型会说话”拆回到底层计算过程。不是从产品体验出发，而是从符号处理出发：文本如何被切成 token，token 如何映射成向量，模型为什么只是在不断预测下一个 token，以及为什么解码策略会显著改变最终输出风格与稳定性。学完这课，学生应该能回答：模型到底看到了什么，它到底在学什么，它生成文本时到底做了什么。</p>
+      </section>
+
+      <section class="content">
+        <h2 id="problem">本课解决什么问题</h2>
+        <p>很多人一接触大模型，就会直接谈“推理”“智能”“理解世界”。但如果你连文本如何进入模型都没有讲清楚，后面所有关于能力、幻觉、上下文和采样的讨论都会漂浮在概念层面。语言模型不是直接拿自然语言句子做魔法，它首先处理的是离散 token 序列。</p>
+        <p>本课真正要解决的问题是：</p>
+        <ul>
+          <li>自然语言为什么不能直接作为神经网络输入。</li>
+          <li>Token、词表、ID、embedding 之间到底是什么关系。</li>
+          <li>为什么位置编码是必要的，不是可有可无的小技巧。</li>
+          <li>为什么“预测下一个 token”这个目标会学出强大的语言能力。</li>
+          <li>为什么同一个模型只改 temperature 或 top-p，输出风格就会明显不同。</li>
+        </ul>
+
+        <h2 id="goals">学习目标</h2>
+        <ul>
+          <li>能解释文本如何被切分为 token，以及分词器设计会影响什么。</li>
+          <li>能讲清 token、词表、ID、embedding、位置编码之间的链路。</li>
+          <li>能写出并解释 next-token prediction 的核心概率表达。</li>
+          <li>能说明 softmax、交叉熵、采样策略在训练和生成中的角色。</li>
+          <li>能用最小伪代码描述语言模型的逐 token 解码过程。</li>
+        </ul>
+
+        <h2 id="symbols">公式符号表</h2>
+        <table>
+          <thead>
+            <tr><th>符号</th><th>含义</th><th>典型形状</th><th>说明</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>T</code></td><td>序列长度</td><td>整数</td><td>当前上下文中 token 的数量</td></tr>
+            <tr><td><code>V</code></td><td>词表大小</td><td>整数</td><td>模型可输出的 token 种类数</td></tr>
+            <tr><td><code>x_t</code></td><td>第 <code>t</code> 个位置的 token id</td><td>整数</td><td>离散索引，不是向量</td></tr>
+            <tr><td><code>E</code></td><td>embedding 矩阵</td><td><code>V \times d</code></td><td>把离散 token 映射为连续向量</td></tr>
+            <tr><td><code>e_t</code></td><td>第 <code>t</code> 个 token 的 embedding</td><td><code>d</code> 维向量</td><td>由 <code>E[x_t]</code> 查表得到</td></tr>
+            <tr><td><code>p_t</code></td><td>第 <code>t</code> 个位置编码</td><td><code>d</code> 维向量</td><td>提供顺序信息</td></tr>
+            <tr><td><code>h_t^{(0)}</code></td><td>初始输入表示</td><td><code>d</code> 维向量</td><td>通常为 token embedding 与位置编码之和</td></tr>
+            <tr><td><code>z_{t,i}</code></td><td>第 <code>t</code> 个位置对词表第 <code>i</code> 项的 logit</td><td>标量</td><td>softmax 前的原始分数</td></tr>
+            <tr><td><code>P(x_{t+1}=i \mid x_{\le t})</code></td><td>在当前上下文下，下一个 token 为 <code>i</code> 的概率</td><td>概率</td><td>语言模型核心输出</td></tr>
+            <tr><td><code>\tau</code></td><td>temperature</td><td>正标量</td><td>控制采样分布平滑程度</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="core">核心结论</h2>
+        <div class="box">
+          <strong>核心结论：</strong>语言模型从底层看，不是在“整句理解后一次性回答”，而是在已有上下文基础上，反复预测下一个 token。文本先被离散化为 token，再映射为 embedding，叠加位置编码后送入模型，模型输出对整个词表的分数分布，最后由解码策略决定下一个 token 选谁，如此循环直到结束。
+        </div>
+        <div class="equation-block">
+          <div class="equation-main">$$P(x_1, x_2, \dots, x_T)=\prod_{t=1}^{T} P(x_t \mid x_{&lt;t})$$</div>
+          <div class="equation-note">整段文本的联合概率可以被分解为一连串“给定前文预测下一个 token”的条件概率</div>
+        </div>
+        <p>这条式子非常关键。它说明为什么只训练“下一个 token 预测”，却能最终支持长文本生成、问答、摘要和代码写作。</p>
+
+        <h2 id="token">Token 化</h2>
+        <p>神经网络无法直接处理字符串。原因不是字符串不能存，而是神经网络优化要求输入能被转成数值表示，并在连续空间中参与梯度更新。文本进入模型前，必须先被切成 token。</p>
+        <p>token 不是简单等于“一个字”或“一个词”。现代语言模型常使用子词级切分方法，例如 BPE、WordPiece、SentencePiece。这样做的目的有两个：</p>
+        <ul>
+          <li>让高频词以较少 token 表示，提高效率。</li>
+          <li>让低频词、新词、人名、术语可以拆解成更小片段，避免全部变成未知词。</li>
+        </ul>
+        <p>例如英文中的一个长单词，可能被拆成几个词片段；中文中，一个词有时可能被拆成单字或组合片段。token 是模型内部处理文本的最小单位，不等同于自然语言学中的词法单位。</p>
+
+        <h2 id="tokenizer">分词器为什么重要</h2>
+        <p>很多学生会低估 tokenizer 的重要性，以为它只是预处理。实际上，tokenizer 会直接影响：</p>
+        <ul>
+          <li>序列长度。切得越碎，同一段文本需要的 token 越多。</li>
+          <li>训练与推理成本。token 越多，上下文计算越贵。</li>
+          <li>术语表达能力。领域词汇如果总被切得很碎，模型更难稳定表示它们。</li>
+          <li>多语言兼容性。不同语言的切分策略会影响模型公平性和效率。</li>
+        </ul>
+        <p>所以 tokenizer 不是“边缘细节”，而是语言模型接口设计的一部分。</p>
+
+        <h2 id="vocab">词表与 ID 映射</h2>
+        <p>切完 token 后，每个 token 都会在词表里查到一个整数 id。词表可以理解为模型可识别和可输出的 token 索引表。</p>
+        <p>这意味着，模型真正接收到的第一层输入，并不是“你好世界”这样的字符串，而是一串整数。例如：</p>
+        <pre><code>“今天下雨了”
+-> [1542, 981, 77, 16]</code></pre>
+        <p>这里：</p>
+        <ul>
+          <li><code>1542</code>、<code>981</code> 等是词表中的 token id。</li>
+          <li>这些整数本身不带语义，只是索引。</li>
+          <li>词表大小 <code>V</code> 决定了模型输出层每次要给多少个候选 token 打分。</li>
+        </ul>
+
+        <h2 id="embedding">Embedding</h2>
+        <p>离散 id 不能直接作为神经网络中的语义表示。必须先通过 embedding 表，把每个 token id 变成一个连续向量：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$e_t = E[x_t]$$</div>
+        </div>
+        <p>这里的含义必须讲透：</p>
+        <ul>
+          <li><code>x_t</code> 是第 <code>t</code> 个位置上的 token id。</li>
+          <li><code>E</code> 是一个大小为 <code>V \times d</code> 的矩阵。</li>
+          <li><code>E[x_t]</code> 表示用 id 去查表，取出第 <code>x_t</code> 行向量。</li>
+          <li><code>e_t</code> 是连续向量，后续可以参与加法、乘法、梯度更新。</li>
+        </ul>
+        <p>embedding 的作用不是“直接理解词义”，而是给离散 token 一个可优化的连续表示空间。训练过程中，语义相近、用法相似的 token 往往会学到相近的向量表示，这是训练结果，不是先验假设。</p>
+
+        <h3>为什么 one-hot 不够</h3>
+        <p>理论上，你可以先把 token id 变成 one-hot 向量，再乘 embedding 矩阵，数学上等价于查表。但从解释上讲，embedding 查表更直接，也更容易让学生理解“离散索引如何进入连续空间”。</p>
+
+        <h2 id="position">位置编码</h2>
+        <p>如果模型只看到 token embedding，而没有任何位置信息，那么“你爱我”和“我爱你”在无序集合视角里就是同样三个 token。模型必须知道顺序，才能区分语义。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$h_t^{(0)} = e_t + p_t$$</div>
+        </div>
+        <p>这里：</p>
+        <ul>
+          <li><code>e_t</code> 表示第 <code>t</code> 个 token 的内容向量。</li>
+          <li><code>p_t</code> 表示第 <code>t</code> 个位置的位置信息向量。</li>
+          <li><code>h_t^{(0)}</code> 是送入后续网络前的初始输入表示。</li>
+        </ul>
+        <p>位置编码可以是固定函数，也可以是可学习参数。无论具体实现如何，核心作用都一样：告诉模型顺序信息。</p>
+
+        <h2 id="context-window">上下文窗口</h2>
+        <p>语言模型并不是无限记忆系统。它每次只能在一个有限上下文窗口内直接处理 token。窗口越大，模型一次能看到的历史越多，但计算和显存成本也会显著增加。</p>
+        <p>这里要区分两件事：</p>
+        <ul>
+          <li>上下文窗口：当前推理时能直接参与计算的 token 范围。</li>
+          <li>参数记忆：模型在训练中学到的统计规律和知识痕迹。</li>
+        </ul>
+        <p>很多误解都来自把这两者混为一谈。模型不是“把整个历史永久放在脑中”，而是“当前这轮只能直接看窗口内的信息”。</p>
+
+        <h2 id="next-token">Next-token Prediction</h2>
+        <p>语言模型最核心的训练目标是：给定前文，预测下一个 token。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$P(x_{t+1} \mid x_1, x_2, \dots, x_t)$$</div>
+        </div>
+        <p>这不是技巧，而是语言模型最核心的形式化定义。它表示：在当前位置，模型要给词表中所有候选 token 一个概率分布，正确的下一个 token 概率应尽量高。</p>
+        <p>学生常问：只学“下一个 token”，为什么能获得那么多能力？原因有两层：</p>
+        <ul>
+          <li>语言本身包含大量结构、语法、事实关联和常识模式。</li>
+          <li>为了预测正确下一个 token，模型不得不从上下文中提取这些规律。</li>
+        </ul>
+        <p>也就是说，任务目标看起来简单，但它逼着模型去学大量底层统计结构。</p>
+
+        <h2 id="training-target">训练目标与交叉熵</h2>
+        <p>训练时，模型每个位置都会输出一个针对整个词表的概率分布，而真实标签只有一个正确 token。最常用的损失函数是交叉熵损失：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$L_t = -\log P(x_{t+1}^{true} \mid x_{\le t})$$</div>
+          <div class="equation-main">$$L = \frac{1}{T} \sum_{t=1}^{T} L_t$$</div>
+        </div>
+        <p>这里：</p>
+        <ul>
+          <li><code>x_{t+1}^{true}</code> 是真实下一个 token。</li>
+          <li><code>P(·)</code> 是模型给它分配的概率。</li>
+          <li>如果模型给真实 token 的概率很高，损失就小。</li>
+          <li>如果模型给真实 token 的概率很低，损失就大。</li>
+        </ul>
+        <p>这条损失函数直接推动模型把正确 token 的概率分布往上拉。</p>
+
+        <h2 id="logits-softmax">Logits 与 Softmax</h2>
+        <p>模型不会直接输出概率，而是先输出一个对词表中所有 token 的原始分数向量，叫 logits。然后再通过 softmax 把它变成概率分布：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$P(x_{t+1}=i \mid x_{\le t}) = \frac{e^{z_{t,i}}}{\sum_{j=1}^{V} e^{z_{t,j}}}$$</div>
+        </div>
+        <p>每个参数的意义如下：</p>
+        <ul>
+          <li><code>z_{t,i}</code>：第 <code>t</code> 个位置对词表第 <code>i</code> 个 token 的原始分数。</li>
+          <li><code>V</code>：词表大小，也就是候选 token 总数。</li>
+          <li><code>softmax</code>：把一组任意实数分数归一化成总和为 1 的概率分布。</li>
+        </ul>
+        <p>这一步非常关键。模型不是在“直接选答案”，而是在“给所有候选 token 打分，再转成概率”。</p>
+
+        <h2 id="decoding">解码过程</h2>
+        <p>推理阶段，语言模型的生成流程是一个循环：</p>
+        <ol>
+          <li>读入当前上下文 token。</li>
+          <li>输出下一个位置的 logits。</li>
+          <li>转成概率分布。</li>
+          <li>按某种策略选出一个 token。</li>
+          <li>把这个 token 接回上下文，再继续下一轮。</li>
+        </ol>
+        <pre><code>context = initial_tokens
+while not stop:
+    logits = model(context)
+    probs = softmax(logits[-1])
+    next_token = sample(probs)
+    context.append(next_token)</code></pre>
+        <p>如果学生真正理解这段伪代码，就不会再把模型生成过程想象成“一次性写完整篇文章”。它是一个逐 token 递推过程。</p>
+
+        <h2 id="sampling">采样机制</h2>
+        <p>如果每一步都选概率最高的 token，这叫贪心解码。它稳定，但容易保守和重复。为了让输出更灵活，通常会从概率分布中做采样。</p>
+        <p>这意味着，同一个模型、同一个 prompt，在不同解码策略下，输出风格可能差异很大。这个差异不是模型“情绪变化”，而是概率分布后处理不同。</p>
+
+        <h2 id="temperature">Temperature / Top-k / Top-p</h2>
+        <p>最常见的几个解码参数必须会讲：</p>
+        <ul>
+          <li><code>temperature</code>：控制分布平滑程度。通常可以写成 <code>softmax(z/τ)</code>。<code>τ</code> 越小，分布越尖锐，输出越保守；越大，分布越平滑，输出越发散。</li>
+          <li><code>top-k</code>：只保留概率最高的前 <code>k</code> 个 token，再在其中采样。</li>
+          <li><code>top-p</code>：按概率从高到低累加，只保留累计概率达到阈值 <code>p</code> 的最小候选集合，再在其中采样。</li>
+        </ul>
+        <p>这些参数不会改变模型本身学到了什么，但会改变你从模型概率分布里“取走什么”。</p>
+
+        <h2 id="minimal">最小实现思路</h2>
+        <p>如果要给学生建立“我能自己做出来”的感觉，这一课至少要让他看懂一个最小语言建模流程：</p>
+        <pre><code>1. 准备文本语料
+2. 用 tokenizer 切成 token 序列
+3. 建立词表与 token id 映射
+4. 用 embedding 矩阵把 id 映射成向量
+5. 用模型输出每个位置对下一个 token 的 logits
+6. 用交叉熵训练正确 token 概率更高
+7. 推理时按采样策略逐 token 生成</code></pre>
+        <p>这里学生不一定一节课内自己实现完整 Transformer，但必须能把整条处理链用自己的语言说顺，并且知道每一步在系统里承担什么角色。</p>
+
+        <h2 id="misunderstanding">常见误解</h2>
+        <ul>
+          <li>把 token 当成“字数”。实际 token 切分规则更复杂，同一句话在不同模型里 token 数也可能不同。</li>
+          <li>认为模型一次性“想完一整段再输出”。实际上它是在逐 token 解码。</li>
+          <li>认为上下文窗口等于永久记忆。窗口只是当前可直接参与推理的范围。</li>
+          <li>认为温度参数在“改变模型性格”。本质上它只是在改变概率分布的平滑程度。</li>
+          <li>把流畅输出误当成确定知识。语言流畅性来自概率建模，不等于事实保证。</li>
+        </ul>
+
+        <h2 id="cases">案例拆解</h2>
+        <h3>案例 1：为什么代码模型也仍然是语言模型</h3>
+        <p>因为从底层看，代码同样可以被切成 token 序列，同样可以做 next-token prediction。区别不是底层任务变了，而是训练语料分布和领域模式变了。</p>
+
+        <h3>案例 2：为什么同一个问题有时每次回答都不同</h3>
+        <p>如果启用了非贪心采样，不同轮次可能从高概率候选集合中取到不同 token，从而导致后续整条生成路径分叉。一次选择不同，后面整段文本都会不同。</p>
+
+        <h3>案例 3：为什么长上下文有时反而让回答变差</h3>
+        <p>因为窗口虽然更长，但并不意味着模型一定能稳定聚焦最关键的信息。噪声、冲突内容和弱相关信息过多时，反而会稀释关键信号。</p>
+
+        <h2 id="task">练习任务</h2>
+        <div class="box task"><strong>任务 1：</strong>解释 token、词表、token id、embedding 四者之间的关系。</div>
+        <div class="box task"><strong>任务 2：</strong>说明为什么位置编码是必要的，不加位置编码会出什么问题。</div>
+        <div class="box task"><strong>任务 3：</strong>用自己的话解释为什么 next-token prediction 足以支持整段文本生成。</div>
+        <div class="box task"><strong>任务 4：</strong>比较贪心解码、temperature、top-k、top-p 各自改变了什么。</div>
+        <div class="box task"><strong>任务 5：</strong>写出一个最小逐 token 解码伪代码，并解释每一行的作用。</div>
+
+        <h2 id="answers">参考答案</h2>
+        <p><strong>任务 1 参考答案：</strong>文本先被切成 token，token 再映射成词表中的整数 id，随后通过 embedding 矩阵查表变成连续向量。token 是离散文本单元，词表是索引全集，id 是具体索引，embedding 是可训练向量表示。</p>
+        <p><strong>任务 2 参考答案：</strong>因为仅靠 token embedding 无法区分顺序不同但词相同的句子。位置编码把顺序信息显式加入表示中，否则模型无法稳定理解序列结构。</p>
+        <p><strong>任务 3 参考答案：</strong>因为整段文本联合概率可以分解为一串条件概率。模型只要不断根据已有上下文预测下一个 token，并把新 token 接回上下文，就能逐步生成完整文本。</p>
+        <p><strong>任务 4 参考答案：</strong>贪心解码总选最高概率 token；temperature 改变分布平滑度；top-k 限制候选数量；top-p 限制候选累计概率范围。它们都作用在解码阶段，不直接改变模型参数。</p>
+        <p><strong>任务 5 参考答案：</strong>先读取当前上下文，再用模型输出末位 logits，softmax 成概率分布，按策略采样下一个 token，拼回上下文继续循环，直到遇到停止 token 或长度上限。</p>
+
+        <h2 id="review">课后复盘</h2>
+        <ol>
+          <li>为什么语言模型底层处理的不是原始句子，而是 token 序列。</li>
+          <li>embedding 到底解决了什么问题。</li>
+          <li>位置编码为什么是必要结构，而不是附属技巧。</li>
+          <li>训练时的交叉熵和推理时的采样策略分别控制什么。</li>
+          <li>为什么“模型会说话”不等于“模型有稳定可追溯知识”。</li>
+        </ol>
+
+        <h2 id="acceptance">验收标准</h2>
+        <ul>
+          <li>能完整讲清 token -> id -> embedding -> 位置编码 -> logits -> softmax -> 采样 这条链。</li>
+          <li>能解释 next-token prediction 与整段文本生成的关系。</li>
+          <li>能区分训练目标、模型输出和解码策略三个层面。</li>
+          <li>能为下一课 Transformer 与大模型演化提供底层输入输出视角。</li>
+        </ul>
+
+        <div class="next">下一课：<a href="07-ai-engineering-eval.html">Transformer 与大模型演化</a></div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

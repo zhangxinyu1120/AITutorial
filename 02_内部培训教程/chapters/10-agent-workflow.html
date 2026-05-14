@@ -1,0 +1,594 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>第 10 课：Agent 与 Workflow</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+  <script defer src="../assets/vendor/katex/katex.min.js"></script>
+  <script defer src="../assets/vendor/katex/auto-render.min.js"></script>
+  <script defer>
+    document.addEventListener("DOMContentLoaded", function () {
+      renderMathInElement(document.body, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "\\[", right: "\\]", display: true },
+          { left: "$", right: "$", display: false },
+          { left: "\\(", right: "\\)", display: false }
+        ],
+        throwOnError: false
+      });
+    });
+  </script>
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <a href="../index.html">返回课程首页</a>
+      <a href="#problem">本课解决什么问题</a>
+      <a href="#goals">学习目标</a>
+      <a href="#symbols">结构符号表</a>
+      <a href="#core">核心结论</a>
+      <a href="#agent">什么是 Agent</a>
+      <a href="#workflow">什么是 Workflow</a>
+      <a href="#difference">Agent 与 Workflow 的区别</a>
+      <a href="#loop">单 Agent 闭环</a>
+      <a href="#state-model">状态模型</a>
+      <a href="#memory">短期记忆、工作记忆与长期记忆</a>
+      <a href="#memory-governance">记忆写入、淘汰与污染控制</a>
+      <a href="#planning">规划与任务拆分</a>
+      <a href="#handoff">Handoff 交接契约</a>
+      <a href="#parallel">并行与串行</a>
+      <a href="#multi-agent">多 Agent 系统</a>
+      <a href="#subagent">Subagent 有什么用</a>
+      <a href="#governance">停止、重试与治理</a>
+      <a href="#write-workflow">如何写一个 Workflow</a>
+      <a href="#minimal">最小系统实现思路</a>
+      <a href="#cases">案例拆解</a>
+      <a href="#pitfalls">常见误区</a>
+      <a href="#task">练习任务</a>
+      <a href="#answers">参考答案</a>
+      <a href="#review">课后复盘</a>
+      <a href="#acceptance">验收标准</a>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="kicker">Lesson 10</div>
+        <h1>Agent 与 Workflow</h1>
+        <p>上一课讲的是模型如何通过工具真正“做动作”，这一课讲的是：当动作不再只有一步，而是需要持续推进一个复杂任务时，系统应该如何组织。Agent 解决的是局部决策，Workflow 解决的是全局推进。没有 Agent，系统不会自适应；没有 Workflow，系统就会乱跑、重复、冲突甚至失控。</p>
+      </section>
+
+      <section class="content">
+        <h2 id="problem">本课解决什么问题</h2>
+        <p>很多系统把“多轮调用工具”包装成 Agent，把“画了几个框和箭头”包装成 Workflow。但真正能上线的代理系统，必须回答更严格的问题：任务怎么拆，状态怎么记，什么时候该并行，什么时候必须串行，子任务完成后怎么交接，什么时候停下来，失败后怎么重试，什么情况下必须把权力交还给人。</p>
+        <p>如果这些问题没有设计，系统即使偶尔完成任务，也很难稳定复现。一个成熟的 Agent 系统追求的不是“偶尔很聪明”，而是“多数情况下不失控、能收口、可审计、可协作”。所以这一课不是介绍几个流行词，而是从系统设计视角把 Agent 和 Workflow 讲透。</p>
+
+        <h2 id="goals">学习目标</h2>
+        <ul>
+          <li>能严格区分 Agent、Workflow、工具调用、脚本自动化四种东西。</li>
+          <li>能描述单 Agent 闭环中的目标、状态、动作、观察、验证关系。</li>
+          <li>能为一个复杂任务设计可执行的拆分、交接和收口机制。</li>
+          <li>能判断什么任务适合多 Agent，什么任务不适合。</li>
+          <li>能从工程视角理解停止条件、重试策略、治理边界的重要性。</li>
+        </ul>
+
+        <h2 id="symbols">结构符号表</h2>
+        <table>
+          <thead>
+            <tr><th>符号</th><th>含义</th><th>说明</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>G</code></td><td>Goal，目标</td><td>系统最终要达到的状态，而不是一句泛泛描述</td></tr>
+            <tr><td><code>S_t</code></td><td>第 <code>t</code> 轮状态</td><td>包含任务进度、观察、约束、待办、风险和已知事实</td></tr>
+            <tr><td><code>A_t</code></td><td>第 <code>t</code> 轮动作</td><td>当前状态下选择的动作，例如读文件、写补丁、请求审批、汇报结果</td></tr>
+            <tr><td><code>O_t</code></td><td>第 <code>t</code> 轮观察</td><td>动作执行后的反馈，例如日志、diff、测试、搜索结果</td></tr>
+            <tr><td><code>W</code></td><td>Workflow</td><td>决定状态如何推进的全局规则集合</td></tr>
+            <tr><td><code>P_i</code></td><td>第 <code>i</code> 个子计划</td><td>复杂任务拆解后的子任务单元</td></tr>
+            <tr><td><code>H_{i \to j}</code></td><td>交接信息</td><td>从子任务 <code>i</code> 向子任务 <code>j</code> 传递的结构化信息</td></tr>
+            <tr><td><code>V</code></td><td>Verifier，验证器</td><td>判断局部或全局目标是否已经满足</td></tr>
+            <tr><td><code>Q</code></td><td>Queue，任务队列</td><td>等待执行或等待依赖满足的任务集合</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="core">核心结论</h2>
+        <div class="box">
+          <strong>核心结论：</strong>Agent 解决的是“在当前状态下，下一步最有价值的动作是什么”；Workflow 解决的是“整个任务如何以可控方式推进到终点”。Agent 是局部智能，Workflow 是全局控制。只有把目标、状态、计划、交接、验证、停止条件和治理边界设计清楚，AI 系统才会从偶然成功变成可持续交付。
+        </div>
+        <div class="equation-block">
+          <div class="equation-main">$$A_t = \pi(S_t, G)$$</div>
+          <div class="equation-note">Agent 在目标 \(G\) 和当前状态 \(S_t\) 下决定下一步动作</div>
+        </div>
+        <div class="equation-block">
+          <div class="equation-main">$$S_{t+1} = W(S_t, A_t, O_t)$$</div>
+          <div class="equation-note">Workflow 决定观察结果 \(O_t\) 如何影响状态推进，而不是任由系统无规则漂移</div>
+        </div>
+
+        <h2 id="agent">什么是 Agent</h2>
+        <p>Agent 不是“会多轮聊天的模型”，也不是“能调工具的提示词脚本”。更准确地说，Agent 是一个在目标约束下，能够根据当前状态选择动作，并利用外部反馈不断修正自己行为的系统体。它至少具备三个特征：</p>
+        <ul>
+          <li>有目标，不是单纯响应一句话。</li>
+          <li>有状态，不是每轮都像失忆一样重新开始。</li>
+          <li>有反馈，不是按固定脚本盲走到底。</li>
+        </ul>
+        <p>所以，一个只能按预设顺序执行 <code>1 -> 2 -> 3</code> 的脚本，不算真正的 Agent；一个能够根据上一轮测试结果决定“继续修代码、回头读日志、还是向用户请求信息”的系统，才更接近 Agent。</p>
+
+        <h2 id="workflow">什么是 Workflow</h2>
+        <p>Workflow 是“任务如何推进”的全局控制层。它不只是一个步骤清单，而是一套状态转移规则：什么时候进入下一阶段，什么时候等待，什么时候回退，什么时候并行，什么时候收口，什么时候停下来交给人。</p>
+        <p>换句话说，Agent 关注“眼下这一步”，Workflow 关注“整盘棋”。如果没有 Workflow，多个聪明动作拼在一起也可能变成混乱，因为系统不知道这些动作之间的依赖、顺序和完成条件。</p>
+
+        <h2 id="difference">Agent 与 Workflow 的区别</h2>
+        <table>
+          <thead>
+            <tr><th>维度</th><th>Agent</th><th>Workflow</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>核心问题</td><td>当前这一步该做什么</td><td>整个任务怎么稳定推进</td></tr>
+            <tr><td>关注层级</td><td>局部决策</td><td>全局编排</td></tr>
+            <tr><td>输入重点</td><td>当前状态、局部目标、当前观察</td><td>总目标、任务依赖、阶段边界、治理规则</td></tr>
+            <tr><td>主要风险</td><td>选错下一步动作</td><td>乱序、冲突、死循环、假完成</td></tr>
+            <tr><td>典型产物</td><td>当前动作决策</td><td>阶段切换、任务队列、交接和收口策略</td></tr>
+          </tbody>
+        </table>
+        <p>很多演示系统失败，就是因为它们把 Agent 和 Workflow 混为一谈。它们让一个模型同时负责局部决策、全局计划、调度、审计和停止判断，短期看起来省事，长期则极不稳定。因为一旦职责混合，任何状态偏差都会被放大到整个系统。</p>
+
+        <h2 id="loop">单 Agent 闭环</h2>
+        <p>最小单 Agent 系统可以分成六步：</p>
+        <ol>
+          <li>读取目标和约束。</li>
+          <li>建立当前状态表示。</li>
+          <li>选择下一步最有价值的动作。</li>
+          <li>执行动作并获取观察结果。</li>
+          <li>根据观察更新状态。</li>
+          <li>判断是否继续、回退或停止。</li>
+        </ol>
+        <p>对应公式可以写成：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$S_t = (goal, facts, todo, done, risks, observations)$$</div>
+          <div class="equation-note">一个有用的状态至少应包含目标、事实、待办、已完成项、风险和观测摘要</div>
+        </div>
+        <p>这里每项的含义分别是：</p>
+        <ul>
+          <li><code>goal</code>：最终任务是什么，例如“修复测试失败并验证通过”。</li>
+          <li><code>facts</code>：已确认事实，例如具体报错位置、受影响文件。</li>
+          <li><code>todo</code>：还没做但已明确的子任务。</li>
+          <li><code>done</code>：已经完成的动作和它们的结果。</li>
+          <li><code>risks</code>：当前主要风险，例如权限不足、环境未就绪、修改可能冲突。</li>
+          <li><code>observations</code>：最近一轮工具结果的摘要，而不只是原始日志堆积。</li>
+        </ul>
+        <p>如果状态里缺少这些信息，Agent 就会出现两类常见问题：要么重复做已经做过的事，要么丢掉之前观察到的重要事实。</p>
+
+        <h2 id="state-model">状态模型</h2>
+        <p>状态管理是代理系统的真正骨架。很多系统把状态等同于聊天历史，这是远远不够的。聊天历史只是一种原始记录，而工程决策需要的是压缩过、可检索、可推理的结构化状态。</p>
+        <p>一个实用的状态模型，通常至少分成五块：</p>
+        <ul>
+          <li>目标层：总目标、当前阶段、完成标准。</li>
+          <li>事实层：已确认事实、未确认假设、证据来源。</li>
+          <li>计划层：待办队列、依赖关系、优先级。</li>
+          <li>执行层：最近动作、最近观察、局部验证结果。</li>
+          <li>治理层：权限状态、审批状态、风险标签、人工接管点。</li>
+        </ul>
+        <div class="box">
+          <strong>状态设计原则：</strong>不要让模型每一轮都重新从长对话里“回忆”任务。应该把高价值状态显式提炼出来，成为系统下一轮决策的输入。否则上下文越长，系统越容易忘记真正关键的事。
+        </div>
+
+        <h2 id="memory">短期记忆、工作记忆与长期记忆</h2>
+        <p>很多人一谈 Agent 记忆，就直觉上想“把对话都存起来”。这其实不够准确。工程上至少要区分三种东西：</p>
+        <ul>
+          <li>短期记忆：本轮任务所依赖的最近上下文和最近观察结果。</li>
+          <li>工作记忆：已经被提炼出来、能直接支持决策的结构化状态。</li>
+          <li>长期记忆：跨任务仍值得复用的事实、偏好、规则或知识资产。</li>
+        </ul>
+        <p>短期记忆更像临时上下文缓存，工作记忆更像当前任务的“白板”，长期记忆则更接近可持续使用的知识存储。三者混在一起时，系统最容易出问题：旧对话当成长期事实，临时猜测被写成稳定规则，历史偏差被不断继承，最后 Agent 看起来“记住了很多”，实际只是越来越脏。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$Memory = M_{short} + M_{work} + M_{long}$$</div>
+          <div class="equation-note">记忆不是单一容器，而是短期上下文、结构化工作状态和长期可复用知识三层组合</div>
+        </div>
+        <p>这里最关键的工程判断是：不是所有信息都值得进入长期记忆。一次临时错误、一次未验证推测、一次只对当前任务有效的上下文，都不应被轻易固化。长期记忆应倾向于沉淀稳定、高复用、可追溯、会在后续任务中持续有价值的信息。</p>
+
+        <h2 id="memory-governance">记忆写入、淘汰与污染控制</h2>
+        <p>是否写入记忆，至少应该先问三个问题：</p>
+        <ol>
+          <li>它是否稳定，而不是临时猜测。</li>
+          <li>它是否可复用，而不是只对当前任务有效。</li>
+          <li>它是否会过期，如果会，系统有没有淘汰机制。</li>
+        </ol>
+        <p>这就是记忆写入三问。如果三问里有两问都答不上来，最好先不要写入长期记忆。很多团队做 Agent 时，会把所有历史对话、所有工具输出、所有中间结论都一股脑塞进“记忆”。这种做法短期看像是在增强系统，长期看则是在制造持续污染。</p>
+        <p>污染最典型的来源有三类：</p>
+        <ul>
+          <li>旧制度、旧版本、旧策略没有及时淘汰。</li>
+          <li>未验证假设被误当成已确认事实。</li>
+          <li>上一个任务的局部上下文被带到下一个不相关任务。</li>
+        </ul>
+        <p>因此，状态和记忆最好至少显式分成四栏：</p>
+        <ul>
+          <li><code>facts</code>：已确认事实。</li>
+          <li><code>hypotheses</code>：当前假设，但仍待验证。</li>
+          <li><code>open_risks</code>：尚未解决的风险与不确定性。</li>
+          <li><code>next_actions</code>：下一步建议动作。</li>
+        </ul>
+        <p>多 Agent 交接时，这种分栏尤其重要。因为一个子 Agent 的“猜测”如果被主 Agent 当成“事实”，后续整条链路都会沿着错误根因继续推进。</p>
+        <div class="box warning">
+          <strong>失败案例：</strong>某代理系统在一次代码修复里推测“错误来自缓存配置”，虽然当轮没有验证，但这条推测被写进了长期记忆。后续多个相似问题中，系统反复优先检查缓存配置，浪费了大量步骤。问题不是它做过一次猜测，而是系统把未验证假设错误升级成了稳定记忆。</div>
+
+        <h2 id="planning">规划与任务拆分</h2>
+        <p>规划不是为了让输出看起来专业，而是为了减少低价值动作和避免路径依赖。复杂任务如果不拆分，模型往往会在局部看似合理的动作里原地绕圈。</p>
+        <p>任务拆分时，至少要回答四个问题：</p>
+        <ul>
+          <li>子任务边界是什么。</li>
+          <li>哪些子任务依赖前一步结果。</li>
+          <li>哪些子任务可以并行。</li>
+          <li>每个子任务的完成定义是什么。</li>
+        </ul>
+        <div class="equation-block">
+          <div class="equation-main">$$G \Rightarrow \{P_1, P_2, \dots, P_n\}$$</div>
+          <div class="equation-note">总目标 \(G\) 会被拆成多个子计划 \(P_i\)，但这些子计划不是平铺罗列，而是带依赖和完成条件的任务单元</div>
+        </div>
+        <p>一个好的子任务应同时满足三点：</p>
+        <ul>
+          <li>边界清晰，知道从哪里开始、到哪里结束。</li>
+          <li>交付明确，知道完成后应该交出什么结果。</li>
+          <li>依赖可见，知道它是否阻塞主路径。</li>
+        </ul>
+        <p>如果子任务只是笼统地写“研究一下”“看一下”“处理一下”，那不叫拆分，只是把模糊任务复制了多份。</p>
+
+        <h2 id="handoff">Handoff 交接契约</h2>
+        <p>多步骤系统真正难的地方，往往不是做事，而是交接。一个子任务做得再好，如果没有把结果结构化传给下一步，整个系统就会像多人接力但没人传棒一样断掉。</p>
+        <p>一个合格的 handoff 至少应回答六个问题：</p>
+        <ul>
+          <li>目标：我负责的这段任务目标是什么。</li>
+          <li>已完成：我已经做了哪些动作。</li>
+          <li>依据：这些结论基于哪些证据或观察。</li>
+          <li>影响范围：我改了哪些文件、状态或系统对象。</li>
+          <li>未解决项：还有什么问题留着没有收尾。</li>
+          <li>建议下一步：下一位执行者最应该先做什么。</li>
+        </ul>
+        <div class="equation-block">
+          <div class="equation-main">$$H_{i \to j} = (goal_i, done_i, evidence_i, changes_i, open_i, next_i)$$</div>
+          <div class="equation-note">从子任务 \(i\) 到子任务 \(j\) 的交接，至少要包含目标、已完成工作、证据、改动、未解决项和建议下一步</div>
+        </div>
+        <p>没有 handoff 契约时，多 Agent 系统最典型的问题就是：子 Agent 做完了，但主 Agent 不知道做了什么、不知道依据是什么，也不知道能不能在这个基础上继续推进，最终只能重复探索。</p>
+        <p>TDKitchen 的 DevBooks 体系里，handoff 不是口头约定，而是落在真实文件中的交接合同。例如归档证据里的 <code>test-owner-handoff.md</code>，会明确写当前阶段是否可签 Green、哪些 AC 已经可签、哪些阻塞仍然存在、最新证据入口在哪里，以及下一位角色应该先补哪类证据。这样下一步执行者拿到的不是“聊天摘要”，而是一份可继续执行的任务接力棒。</p>
+        <pre><code># Test Owner Handoff
+current_status: "PHASE2_FAILED"
+green_ac:
+  - AC-001
+  - AC-002
+blocked_by:
+  - MANUAL-TRACK-CORNER-001
+  - MANUAL-TRACK-BATTLE-001
+evidence:
+  - evidence/green-final/source-contract-green.log
+  - evidence/green-final/build-rerun-summary.md
+recommended_next_step: "补齐 3 个手工证据，不要继续按旧的构建失败方向排查"</code></pre>
+        <p>这类 handoff 的关键价值在于把“已经确认的结论”和“仍未完成的阻塞”显式分栏。否则下游角色很容易把过期问题当作现状，继续在错误方向上消耗轮次。</p>
+
+        <h2 id="parallel">并行与串行</h2>
+        <p>并行不是越多越好，也不是任务越大越值得并行。真正的判断标准只有一个：依赖关系。只要下一步动作依赖上一轮真实结果，就必须串行；只有当子任务之间输入基本独立、写集基本独立、交付边界清晰时，并行才有净收益。</p>
+        <p>可以把判断写得更明确：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$parallel(P_i, P_j) = independent(inputs, writes, blockers)$$</div>
+          <div class="equation-note">只有当输入、写集合和阻塞关系都基本独立时，两个子任务才适合并行</div>
+        </div>
+        <p>这里三项分别指：</p>
+        <ul>
+          <li><code>inputs</code>：两个子任务是否依赖同一未决事实。</li>
+          <li><code>writes</code>：两个子任务是否会改动同一文件或同一状态区域。</li>
+          <li><code>blockers</code>：其中一个是否必须等待另一个结果才能继续。</li>
+        </ul>
+        <p>例如“前端页面结构重写”和“数据库迁移脚本修复”可以并行，但“修复测试”和“根据测试结果重构架构”通常不能完全并行，因为后者依赖前者的验证结论。</p>
+
+        <h2 id="multi-agent">多 Agent 系统</h2>
+        <p>多 Agent 的价值，不是制造更多“智能体角色扮演”，而是把复杂任务分成可以独立推进的责任区。成熟的多 Agent 系统通常包含至少三类角色：</p>
+        <ul>
+          <li>规划者：负责全局拆分、依赖分析和节奏控制。</li>
+          <li>执行者：负责在明确边界内做具体动作，例如修改某个模块或收集某类信息。</li>
+          <li>验证者：负责检查结果是否达标，而不是默认接受执行者自报完成。</li>
+        </ul>
+        <p>这三个角色不一定非要由三个模型实例承担，但职责上必须分开。原因很简单：同一个实体既规划、又执行、又验收时，很容易形成自我确认偏差，系统会越来越相信自己已经完成，即使客观上还没有。</p>
+        <div class="box warning">
+          <strong>多 Agent 不是默认更优。</strong>如果任务本身很小、主路径高度串行、写集合高度冲突、上下文非常耦合，那么引入多个 Agent 不会提高效率，反而会增加协调成本和上下文分裂问题。
+        </div>
+
+        <h2 id="subagent">Subagent 有什么用</h2>
+        <p>如果把多 Agent 放到具体执行层，<code>subagent</code> 可以理解成“主 Agent 派出去的子执行单元”。它不是一个神秘新模型，也不是单纯多开几个窗口，而是主 Agent 为了推进主任务，把一个边界清晰的子问题临时交给另一个执行上下文处理。主 Agent 负责总目标和关键路径，subagent 负责一个可交付、可交接的小任务。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$value(subagent)=parallel + isolation + role\_split - coordination\_cost$$</div>
+          <div class="equation-note">subagent 的收益来自并行、隔离和角色分工，但前提是这些收益要大于额外协调成本</div>
+        </div>
+        <p>subagent 最主要有四个用处：</p>
+        <ul>
+          <li>并行推进：主 Agent 继续走主链路，subagent 去做不阻塞当前下一步的侧任务，例如搜索调用链、整理证据、跑独立验证。</li>
+          <li>上下文隔离：把某个子问题放进单独上下文，避免海量中间信息污染主线程。</li>
+          <li>角色分工：让不同子任务由不同责任单元承接，例如设计核对、实现、验证、审阅。</li>
+          <li>写集隔离：把互不重叠的修改切给不同执行者，减少主 Agent 同时持有过多局部细节。</li>
+        </ul>
+        <p>但它并不适合所有场景。下列情况通常不该开 subagent：</p>
+        <ul>
+          <li>下一步就被这个结果卡住，主 Agent 必须立刻拿到答案，这时派出去只会增加等待。</li>
+          <li>多个子任务要改同一批文件，写集合高度冲突，最后仍要集中返工合并。</li>
+          <li>任务太小，描述和交接成本已经超过执行成本。</li>
+          <li>任务边界不清，连主 Agent 自己都还没想清楚要交付什么。</li>
+        </ul>
+        <p>放回 TDKitchen 的工作流里，这个概念更容易理解。像 <code>proposal-author</code>、<code>challenger</code>、<code>judge</code>，或者 <code>test-owner</code> 与 <code>coder</code>，都可以看作不同职责的子执行单元。特别是 <code>test-owner</code> 和 <code>coder</code> 必须分开会话，本质上就是在做强角色隔离：让验证标准的生产和按标准实现分属不同上下文，避免相互污染。</p>
+        <p>还可以这样区分三者：</p>
+        <ul>
+          <li><code>Skill</code> 回答“这类事怎么做”。</li>
+          <li><code>subagent</code> 回答“这个子任务交给谁做”。</li>
+          <li><code>Workflow</code> 回答“什么时候交、交完怎么接回来、什么情况下不该交”。</li>
+        </ul>
+        <div class="box">
+          <strong>工程判断：</strong>subagent 只有在“子任务定义清楚、写集基本独立、结果不会阻塞主线程下一步”时才有净收益。否则它不是提效，而是在制造新的沟通链路。
+        </div>
+
+        <h2 id="governance">停止、重试与治理</h2>
+        <p>一个代理系统如果没有明确的停止和治理规则，最终往往会出现三类失控：第一类是无限循环，反复做相似动作；第二类是假完成，明明没验证却宣布完成；第三类是权限漂移，为了完成任务不断试探更高风险动作。</p>
+        <p>因此，系统必须显式设计停止条件。常见停止条件至少包括：</p>
+        <ul>
+          <li>目标已完成，并且通过了验证器。</li>
+          <li>当前没有高价值下一步，只剩低收益重复尝试。</li>
+          <li>继续推进需要新的外部信息或人工审批。</li>
+          <li>剩余问题已被清楚列出，可以安全交给用户接管。</li>
+        </ul>
+        <p>重试也不是简单重复上一动作。真正合理的重试，必须满足“新信息、新假设或新路径”至少有一个变化。否则所谓重试只是把同样的错误再执行一遍。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$retry\_allowed = new\_evidence \lor new\_hypothesis \lor new\_path$$</div>
+          <div class="equation-note">只有出现新的证据、新的根因假设或新的执行路径，重试才有工程意义</div>
+        </div>
+        <p>治理层面还应明确三类边界：</p>
+        <ul>
+          <li>什么情况必须请求人类确认，例如高风险写操作或产品级决策。</li>
+          <li>什么情况可以自动继续，例如只读分析、局部补丁、小范围验证。</li>
+          <li>什么情况必须直接停止，例如发现环境异常、权限冲突或关键假设无法验证。</li>
+        </ul>
+        <p>这里还有一个容易被忽略的风险，叫权限漂移。Agent 在多轮尝试中，如果一直无法完成目标，会自然倾向于尝试更高权限、更大动作、更激进路径。比如先只读分析，接着尝试改文件，再尝试联网安装，再尝试启动额外进程。这种升级路径如果没有治理边界，系统会在“持续努力”的表象下逐步扩大风险半径。</p>
+        <div class="box">
+          <strong>治理判断：</strong>当系统出现“没有新证据，却不断尝试更高权限动作”的趋势时，最合理的选择通常不是继续自主推进，而是停止、请求人工确认，或回退到更保守路径。真正成熟的 Agent，不是一直做下去，而是知道什么时候该停。
+        </div>
+
+        <h2 id="write-workflow">如何写一个 Workflow</h2>
+        <p>当前面讲完目标、状态、交接和停止条件后，学生还会追问一个更具体的问题：那 Workflow 到底怎么写？工程上，Workflow 不是在白板上画几个方框就结束，而是要把步骤、输入输出、依赖、门禁和失败处理真正定义出来。最小 Workflow 至少要把六件事写明：</p>
+        <ul>
+          <li>起点是什么。</li>
+          <li>有哪些步骤。</li>
+          <li>每步的输入和输出是什么。</li>
+          <li>步骤之间的依赖是什么。</li>
+          <li>哪些地方要做门禁或人工确认。</li>
+          <li>什么情况下停止、回退或重试。</li>
+        </ul>
+        <div class="equation-block">
+          <div class="equation-main">$$Workflow=(steps, inputs, outputs, deps, gates, stop)$$</div>
+          <div class="equation-note">一个可执行 Workflow 至少应定义步骤、输入输出、依赖关系、质量门禁和停止规则</div>
+        </div>
+        <p>如果你只是写“先分析，再实现，再验证”，这还不够，因为系统仍然不知道每一步吃什么、吐什么、失败后怎么办。一个更适合系统执行的最小声明式写法可以是：</p>
+        <pre><code>name: "bug_fix_workflow"
+steps:
+  - id: reproduce
+    input: [task]
+    output: [error_report]
+  - id: locate
+    input: [error_report]
+    output: [root_cause_hypothesis]
+  - id: patch
+    input: [root_cause_hypothesis]
+    output: [diff]
+  - id: verify
+    input: [diff]
+    output: [test_result]
+gates:
+  - after: verify
+    rule: "all_tests_pass"
+stop:
+  - when: "tests_pass"
+  - when: "need_human_approval"
+  - when: "no_new_evidence"</code></pre>
+        <p>这份定义虽然简短，但已经比自然语言“写个修 bug 流程”强很多，因为它把步骤边界、依赖、门禁和停止条件都写出来了。系统接下来可以基于这份定义去做两件事：一是调度执行，二是观测每一步到底卡在哪里。</p>
+        <h3>TDKitchen 实战：DevBooks 变更包工作流</h3>
+        <p>如果把 Workflow 放回真实项目，TDKitchen 的写法会更完整。它不是“几步大概做完”，而是把每次改动都收束到一个变更包目录中，目录结构本身就是工作流状态机的一部分：</p>
+        <pre><code>dev-playbooks/changes/&lt;change-id&gt;/
+  proposal.md
+  design.md
+  tasks.md
+  verification.md
+  evidence/
+    green-final/
+
+dev-playbooks/archive/&lt;change-id&gt;/
+  ARCHIVE_REPORT.md
+  evidence/</code></pre>
+        <p>例如 <code>20260407-1730-add-battle-bullet-module</code> 这个真实变更包中，<code>proposal.md</code> 先回答为什么当前 <code>EventType.BULLET</code> 只是广播而没有真正创建子弹，为什么要引入 <code>KITBulletTypeRegistry</code> 与 <code>SkillCall</code> 解释链；<code>design.md</code> 再把运行时链路写成 <code>KITSkillTimeLine -&gt; KITBulletComponent -&gt; KITBulletTypeRegistry -&gt; KITSkillDamageExecutor -&gt; KITHealth</code> 这样的结构；之后才由 <code>tasks.md</code> 拆成可执行任务，再由 <code>verification.md</code> 约束 AC、Red 基线和证据口径。</p>
+        <p>这时一个更接近真实团队的 Workflow 声明会长这样：</p>
+        <pre><code>name: "devbooks_change_workflow"
+discovery:
+  config: ".devbooks/config.yaml"
+  truth_root: "dev-playbooks/specs/"
+  change_root: "dev-playbooks/changes/"
+steps:
+  - id: proposal
+    output: [proposal.md]
+  - id: design
+    input: [proposal.md]
+    output: [design.md]
+  - id: implementation_plan
+    input: [design.md]
+    output: [tasks.md]
+  - id: test_owner
+    input: [tasks.md]
+    output: [verification.md, red_baseline, handoff]
+  - id: coder
+    input: [tasks.md, verification.md]
+    output: [code_diff, green_evidence]
+  - id: reviewer
+    input: [code_diff, verification.md, green_evidence]
+    output: [review_result]
+  - id: archiver
+    input: [review_result, green_evidence]
+    output: [archive_report]
+gates:
+  - after: proposal
+    rule: "impact_analysis_present_if_cross_module"
+  - after: test_owner
+    rule: "red_baseline_exists"
+  - before: coder
+    rule: "role_isolation_kept"
+  - after: coder
+    rule: "green_evidence_exists"
+  - before: archiver
+    rule: "tasks_completed_and_no_failed_gates"
+stop:
+  - when: "evidence_complete_and_archive_ready"
+  - when: "missing_required_role"
+  - when: "no_new_evidence"</code></pre>
+        <p>这里最关键的不是 YAML 形式，而是要看到：真实 Workflow 的输入输出不是抽象名词，而是具体文档和证据目录；门禁也不是“感觉差不多”，而是 <code>verification.md</code>、<code>evidence/green-final/</code>、任务完成率和角色隔离是否满足。</p>
+        <ul>
+          <li><code>.devbooks/config.yaml</code> 先定义了 <code>truth_root</code>、<code>change_root</code>、<code>apply_requires_role</code>、<code>role_isolation</code>、<code>coder_no_tests</code> 这些工作流级约束。</li>
+          <li><code>proposal.enable_debate: true</code> 与 <code>proposal.require_impact_analysis: true</code> 说明提案阶段必须允许挑战，并对跨模块影响给出显式分析。</li>
+          <li><code>tasks.md</code> 在真实项目里不是随手列 todo，而会像 <code>20260331-1026-add-ui-close-hook/tasks.md</code> 那样区分“主线计划区 / 临时计划区 / 断点区”。</li>
+          <li><code>verification.md</code> 不是一句“记得跑测试”，而是包含 Red 基线、追溯矩阵、验证对象、静态检查项和日志路径的验证合同。</li>
+        </ul>
+        <h3>角色隔离为什么是 Workflow 规则，而不是团队习惯</h3>
+        <p>TDKitchen 的配置里明确写了 <code>apply_requires_role: true</code>、<code>role_isolation: true</code>、<code>coder_no_tests: true</code>。这意味着进入 apply 阶段时必须声明角色，Test Owner 与 Coder 必须分开会话，coder 不能顺手去改 <code>tests/</code>。这不是形式主义，而是为了阻止“自己写标准、自己实现、自己把标准改松、最后自己宣布通过”的自确认闭环。</p>
+        <p>从 Workflow 角度看，这相当于把“生产验证标准”和“按标准实现”拆成两个独立门禁。如果这两个角色不拆开，再多 Agent 也只是表面上多了几个名字，实质上还是同一条偏见链路在自我循环。</p>
+        <p>如果你更偏代码实现，最小 Workflow 执行器也可以写成：</p>
+        <pre><code>class Step:
+    def __init__(self, name, runner, needs, produces):
+        self.name = name
+        self.runner = runner
+        self.needs = needs
+        self.produces = produces
+
+class Workflow:
+    def __init__(self, steps, gates):
+        self.steps = steps
+        self.gates = gates
+
+    def run(self, context):
+        for step in self.steps:
+            input_data = {k: context[k] for k in step.needs}
+            result = step.runner(input_data)
+            context.update(result)
+            self.check_gates(step.name, context)
+        return context</code></pre>
+        <p>这里最重要的不是语法，而是设计习惯：每个步骤都必须知道自己依赖什么、产出什么；工作流必须能在关键节点做门禁检查；状态必须统一写回上下文，而不是散落在聊天记录里。</p>
+        <div class="box warning">
+          <strong>失败案例：</strong>某团队号称写了工作流，但实际上只是把多个 Agent 顺序排成列表，没有定义输入输出契约，也没有门禁和停止条件。结果任何一步一旦输出格式变化，后面步骤就跟着全乱。问题不是“多 Agent 不行”，而是它根本没有被写成真正的 Workflow，只是拼了一串步骤。</div>
+
+        <h2 id="minimal">最小系统实现思路</h2>
+        <p>一个最小但合理的 Agent + Workflow 系统，不需要一开始就追求复杂图编排。最小可运行版本可以是一个带任务队列和验证器的循环：</p>
+        <pre><code>def run_workflow(goal):
+    state = init_state(goal)
+    queue = plan(goal)
+    while queue:
+        task = pick_next(queue, state)
+        result = run_agent(task, state)
+        state = merge(state, result)
+        queue = update_queue(queue, result, state)
+        if should_stop(state):
+            break
+    return summarize(state)</code></pre>
+        <p>这里每一步都不是装饰：</p>
+        <ul>
+          <li><code>init_state</code>：明确总目标、完成定义、初始约束。</li>
+          <li><code>plan</code>：先形成可执行的任务队列，而不是边做边随意发散。</li>
+          <li><code>pick_next</code>：根据依赖和优先级选择当前最值得做的事。</li>
+          <li><code>run_agent</code>：让局部执行器在边界内完成子任务。</li>
+          <li><code>merge</code>：把局部结果写回全局状态，而不是丢在聊天记录里。</li>
+          <li><code>update_queue</code>：根据新事实解锁、关闭或新增任务。</li>
+          <li><code>should_stop</code>：防止系统无限推进或越权推进。</li>
+        </ul>
+        <div class="box">
+          <strong>最小实现原则：</strong>先做清楚“状态、队列、验证、停止”四件事，再追求多 Agent 和复杂编排。因为没有这四件事，系统规模越大，只会越难控。
+        </div>
+
+        <h2 id="cases">案例拆解</h2>
+        <h3>案例 1：多模块代码重构</h3>
+        <p>一个合理的做法是：主 Agent 先定义总目标和阶段，例如“理解现状 -> 拆分责任 -> 模块修改 -> 集成验证 -> 收口总结”；再把前端样式调整、后端接口改造、测试补齐、文档更新拆成独立子任务。关键不在于开几个子 Agent，而在于每个子任务的写范围是否隔离、验收是否明确、交接是否完整。</p>
+
+        <h3>案例 1.5：TDKitchen 的战斗子弹模块变更包</h3>
+        <p>真实项目里，工作流更像 <code>20260407-1730-add-battle-bullet-module</code> 这样推进。提案阶段先说明为什么当前 <code>EventType.BULLET</code> 只广播不消费、为什么必须接上 <code>SkillBullet.xlsm</code> 与 <code>SkillCall.xlsm</code>；设计阶段再把运行时链路、约束和 AC 写清；执行阶段按 <code>tasks.md</code> 拆分实现；验证阶段再对照 <code>verification.md</code> 和 Green 证据判断哪些 AC 已绿、哪些仍是扩展位。这样的工作流能让任何接手者快速知道当前处于哪一阶段，而不是只能问“现在做到哪了”。</p>
+
+        <h3>案例 2：为什么很多 Agent Demo 无法上线</h3>
+        <p>很多 Demo 展示的是“模型自主做了很多步”，但没有展示这些步之间的治理结构。没有状态压缩、没有明确停止条件、没有验证器、没有人工接管点，这种系统在短视频里看起来很聪明，在真实环境里却很容易走偏。上线系统追求的是稳定推进，而不是长链路炫技。</p>
+
+        <h3>案例 3：失败案例，多 Agent 并行改同一模块</h3>
+        <p>某团队把同一认证模块的接口调整、异常处理和日志补齐分别交给三个 Agent 并行做，结果三个人都改了相邻文件和同一调用链，最后冲突严重，主 Agent 还要重新整合。问题不在多 Agent 本身，而在拆分错了。写集合高度耦合的任务，本来就应该串行或由一个负责人统一持有。</p>
+
+        <h2 id="pitfalls">常见误区</h2>
+        <ul>
+          <li>把多轮工具调用误当成完整 Agent 系统。</li>
+          <li>把步骤列表误当成 Workflow，而不写依赖、回退和停止条件。</li>
+          <li>把聊天记录当成状态，而不做结构化状态提炼。</li>
+          <li>认为多 Agent 天然更强，忽略协调成本和写冲突。</li>
+          <li>让同一个角色同时规划、执行、验收，导致自我确认偏差。</li>
+          <li>没有 handoff 契约，导致子任务结果无法有效继承。</li>
+          <li>没有验证器，却让系统自行宣布任务完成。</li>
+        </ul>
+
+        <h2 id="task">练习任务</h2>
+        <div class="box task"><strong>任务 1：</strong>用你自己的话解释，为什么 Agent 关注局部决策，而 Workflow 关注全局推进。</div>
+        <div class="box task"><strong>任务 2：</strong>为一个“修复仓库中的测试失败并更新文档”的目标设计 4 个子任务，写清每个子任务的边界和依赖。</div>
+        <div class="box task"><strong>任务 3：</strong>写一个最小 handoff 模板，要求至少包含 6 个字段。</div>
+        <div class="box task"><strong>任务 4：</strong>举一个适合并行的任务组合和一个不适合并行的任务组合，并解释原因。</div>
+        <div class="box task"><strong>任务 5：</strong>列出 3 条你认为最重要的停止条件设计原则。</div>
+        <div class="box task"><strong>任务 6：</strong>判断下面信息哪些更适合进入长期记忆：用户临时口头要求、当前仓库报错日志、团队长期代码规范、一次未验证的根因猜测。说明理由。</div>
+        <div class="box task"><strong>任务 7：</strong>为多 Agent 交接写一个最小状态模板，要求至少区分事实、假设、未解决项和下一步建议。</div>
+        <div class="box task"><strong>任务 8：</strong>举一个你认为应该停止而不是继续重试的场景，并解释为什么继续尝试会变成权限漂移或状态污染。</div>
+        <div class="box task"><strong>任务 9：</strong>为一个“修复测试失败”的场景写一个最小 Workflow 定义，至少包含步骤、输入输出、一个门禁和一个停止条件。</div>
+        <div class="box task"><strong>任务 10：</strong>结合 TDKitchen 的 <code>.devbooks/config.yaml</code>，说明 <code>apply_requires_role</code>、<code>role_isolation</code>、<code>coder_no_tests</code> 这三条为什么属于 Workflow 约束，而不是个人习惯。</div>
+        <div class="box task"><strong>任务 11：</strong>以 <code>proposal.md -&gt; design.md -&gt; tasks.md -&gt; verification.md -&gt; evidence/green-final</code> 为骨架，写一个最小的变更包工作流。</div>
+        <div class="box task"><strong>任务 12：</strong>参考 TDKitchen 的 <code>test-owner-handoff.md</code>，写一个 handoff，要求明确哪些 AC 已绿、哪些证据缺失、下一步应该由谁接手。</div>
+        <div class="box task"><strong>任务 13：</strong>说明在什么情况下应该开一个 subagent，什么情况下不该开。请至少各举一个 TDKitchen 风格的例子。</div>
+
+        <h2 id="answers">参考答案</h2>
+        <p><strong>任务 1 参考答案：</strong>Agent 的职责是在当前状态下选最有价值的下一步动作，例如先读日志还是先跑测试；Workflow 的职责是保证这些局部动作能按正确顺序、正确边界和正确结束条件推进到总目标。前者解决“下一步是什么”，后者解决“整件事怎么走完而不失控”。</p>
+        <p><strong>任务 2 参考答案：</strong>一个合理拆分可以是：一，复现与定位测试失败；二，修改相关代码并做局部验证；三，运行完整测试并检查回归；四，更新受影响文档和变更说明。其中第一步阻塞第二步，第二步阻塞第三步；文档更新通常依赖修改结果和验证结论，因此适合在后半段执行，而不是一开始并行推进。</p>
+        <p><strong>任务 3 参考答案：</strong>最小 handoff 模板可以包含：<code>goal</code>、<code>done</code>、<code>evidence</code>、<code>changes</code>、<code>open_issues</code>、<code>recommended_next_step</code>。只要这些字段能说明目标、已完成内容、依据、影响范围、未解决项和下一步建议，交接就具备基本可用性。</p>
+        <p><strong>任务 4 参考答案：</strong>适合并行的组合例如“前端视觉样式优化”和“后端日志格式整理”，因为输入和写集合基本独立；不适合并行的组合例如“根据测试结果修 bug”和“在修复结果基础上做性能优化”，因为后者依赖前者的真实验证结论。</p>
+        <p><strong>任务 5 参考答案：</strong>停止条件应满足三点：可验证，不能只靠主观判断；与目标直接相关，而不是泛泛而谈；能触发明确分支，例如完成、等待审批、请求人工接管。只有满足这三点，系统才不会无限拖尾。</p>
+        <p><strong>任务 6 参考答案：</strong>团队长期代码规范适合进入长期记忆，因为它稳定、可复用、跨任务有效；当前仓库报错日志更适合停留在短期或工作记忆，因为它高度依赖当前任务；用户临时口头要求通常只对当前会话有效；一次未验证的根因猜测不应进入长期记忆，因为它本质上仍是待验证假设。</p>
+        <p><strong>任务 7 参考答案：</strong>一个最小模板可以是：<code>facts</code>、<code>hypotheses</code>、<code>open_risks</code>、<code>changes</code>、<code>recommended_next_step</code>。这样下一位执行者能直接知道哪些是确认信息，哪些还只是猜测，哪里还存在风险，以及最合理的下一步是什么。</p>
+        <p><strong>任务 8 参考答案：</strong>例如系统在没有新证据的情况下，先读日志失败，再尝试改配置，再尝试联网安装依赖、启动额外服务，只为了“继续排查”。这时最合理的动作通常是停止并请求人工确认，因为继续下去已经不再是基于新信息的重试，而是在扩大权限和副作用范围。</p>
+        <p><strong>任务 9 参考答案：</strong>一个最小定义可以写成：步骤一 <code>reproduce</code>，输入任务描述，输出错误报告；步骤二 <code>locate</code>，输入错误报告，输出根因假设；步骤三 <code>patch</code>，输入根因假设，输出补丁 diff；步骤四 <code>verify</code>，输入 diff，输出测试结果；门禁设为“所有测试通过”；停止条件可写“测试通过”或“需要人工确认”。关键不是格式多漂亮，而是步骤契约和门禁必须明确。</p>
+        <p><strong>任务 10 参考答案：</strong>这三条都属于 Workflow 约束，因为它们治理的是“流程如何推进”。<code>apply_requires_role</code> 要求进入 apply 阶段时必须声明当前角色；<code>role_isolation</code> 要求 Test Owner 与 Coder 分开会话，避免标准与实现互相污染；<code>coder_no_tests</code> 限定 coder 的写范围，防止为了让闸门变绿而直接去改松测试。它们共同约束的是流程偏差，而不是个人编码偏好。</p>
+        <p><strong>任务 11 参考答案：</strong>一个合格的最小变更包工作流可以写成：第一步 <code>proposal</code>，产出 <code>proposal.md</code>；第二步 <code>design</code>，输入提案，产出 <code>design.md</code>；第三步 <code>implementation-plan</code>，输入设计，产出 <code>tasks.md</code>；第四步 <code>test-owner</code>，输入任务计划，产出 <code>verification.md</code> 和 Red 基线；第五步 <code>coder</code>，输入任务计划与验证合同，产出代码改动和 Green 证据；第六步 <code>archiver</code>，在任务完成且证据齐全后归档。门禁至少包括 Red 基线存在、Green 证据存在和角色隔离满足三项。</p>
+        <p><strong>任务 12 参考答案：</strong>一个好的 handoff 至少应写明：当前阶段状态，例如 <code>PHASE2_FAILED</code>；哪些 AC 已可签 Green；当前仍被哪些证据阻塞；最新证据入口在哪里；下一步应该由谁接手，以及接手后先补哪类证据或先改哪份验证文档。这样的 handoff 才是“可执行交接”，而不是泛泛而谈的总结。</p>
+        <p><strong>任务 13 参考答案：</strong>适合开 subagent 的场景，例如主 Agent 已经明确当前要推进一个 DevBooks 变更包，而一个 sidecar 任务只是去整理 <code>proposal.md</code> 涉及的影响模块，或单独核对某份 <code>verification.md</code> 的 AC 追溯矩阵。这类任务边界清晰、写集独立、不会卡住主链路。不适合开 subagent 的场景，例如主 Agent 下一步就必须修改同一批核心文件，且是否修改完全取决于刚刚定位出的根因；这时把任务拆出去只会增加往返沟通，甚至造成写冲突。</p>
+
+        <h2 id="review">课后复盘</h2>
+        <ol>
+          <li>为什么说 Agent 是局部智能，而 Workflow 是全局控制？</li>
+          <li>为什么状态不能只等同于聊天记录？</li>
+          <li>短期记忆、工作记忆、长期记忆分别更适合承载什么信息？</li>
+          <li>为什么未验证假设不应轻易写入长期记忆？</li>
+          <li>什么样的任务拆分才算真正有工程价值？</li>
+          <li>一个 Workflow 为什么必须定义步骤输入输出，而不能只写步骤名称？</li>
+          <li>为什么多 Agent 只有在边界清晰时才有收益？</li>
+          <li>为什么停止条件、重试条件和人工接管点必须前置设计？</li>
+          <li>什么叫权限漂移，它为什么常发生在多轮代理系统里？</li>
+          <li>为什么像 <code>proposal / design / tasks / verification / evidence</code> 这样的文件结构，本身就是工作流的一部分？</li>
+          <li>为什么 Test Owner 与 Coder 的分离，应该被写进配置和门禁，而不是只靠团队默契？</li>
+          <li>为什么 subagent 不是“越多越好”，而是一个带协调成本的工程选择？</li>
+        </ol>
+
+        <h2 id="acceptance">验收标准</h2>
+        <ul>
+          <li>能清楚区分 Agent、Workflow、脚本自动化和工具调用。</li>
+          <li>能描述单 Agent 闭环中的状态、动作、观察和验证关系。</li>
+          <li>能区分聊天历史、结构化状态和长期记忆，不把它们混成一团。</li>
+          <li>能说明什么信息值得进入长期记忆，什么信息只应停留在当前任务。</li>
+          <li>能写出一个最小 Workflow 定义，包含步骤契约、门禁和停止条件。</li>
+          <li>能为复杂任务写出基本可执行的拆分、交接和停止规则。</li>
+          <li>能把真实项目中的变更包目录解释成一个可追溯的 Workflow。</li>
+          <li>能说明角色隔离、测试禁改和证据门禁为什么属于工作流治理，而不是附加条款。</li>
+          <li>能判断一个 subagent 是否真的有收益，而不是机械地把任务往外拆。</li>
+          <li>能判断一个任务是否适合多 Agent 并行推进。</li>
+          <li>能为下一课“RAG 与知识库系统”继续承接系统设计视角。</li>
+        </ul>
+
+        <div class="next">下一课：<a href="11-rag-knowledge-systems.html">RAG 与知识库系统</a></div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

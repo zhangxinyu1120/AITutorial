@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>第 7 课：Transformer 与大模型演化</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+  <script defer src="../assets/vendor/katex/katex.min.js"></script>
+  <script defer src="../assets/vendor/katex/auto-render.min.js"></script>
+  <script defer>
+    document.addEventListener("DOMContentLoaded", function () {
+      renderMathInElement(document.body, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "\\[", right: "\\]", display: true },
+          { left: "$", right: "$", display: false },
+          { left: "\\(", right: "\\)", display: false }
+        ],
+        throwOnError: false
+      });
+    });
+  </script>
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <a href="../index.html">返回课程首页</a>
+      <a href="#problem">本课解决什么问题</a>
+      <a href="#goals">学习目标</a>
+      <a href="#symbols">公式符号表</a>
+      <a href="#core">核心结论</a>
+      <a href="#why-transformer">为什么 Transformer 出现</a>
+      <a href="#self-attention">Self-Attention</a>
+      <a href="#qkv">Q / K / V</a>
+      <a href="#scaled-dot">缩放点积注意力</a>
+      <a href="#mask">Mask 机制</a>
+      <a href="#multihead">多头注意力</a>
+      <a href="#residual">残差、FFN 与 LayerNorm</a>
+      <a href="#block">Transformer Block</a>
+      <a href="#decoder-only">为什么大模型多用 Decoder-only</a>
+      <a href="#pretrain">预训练</a>
+      <a href="#sft">监督微调 SFT</a>
+      <a href="#alignment">对齐、偏好学习与 RLHF</a>
+      <a href="#scaling">规模定律与模型演化</a>
+      <a href="#inference">推理能力为什么会涌现</a>
+      <a href="#cases">案例拆解</a>
+      <a href="#pitfalls">常见误区</a>
+      <a href="#task">练习任务</a>
+      <a href="#answers">参考答案</a>
+      <a href="#review">课后复盘</a>
+      <a href="#acceptance">验收标准</a>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="kicker">Lesson 07</div>
+        <h1>Transformer 与大模型演化</h1>
+        <p>这一课要真正讲透两件事：第一，Transformer 到底为什么能成为现代大模型的底座；第二，大模型能力不是凭空跳出来的，而是由架构、训练目标、规模扩张、监督微调和对齐机制共同推出来的。学生学完后，应该能从机制层面解释“大模型为什么强”，而不是只会说“因为参数很多”。</p>
+      </section>
+
+      <section class="content">
+        <h2 id="problem">本课解决什么问题</h2>
+        <p>前一课已经说明语言模型底层是逐 token 预测，但还没有解释“模型内部是怎么处理整个上下文的”。RNN 和 LSTM 虽然也能建模序列，但存在串行、长依赖困难和并行效率低的问题。Transformer 正是为了解决这一代序列建模瓶颈而出现。</p>
+        <p>如果这一课讲不透，学生后面在学习 Prompt、工具调用、Agent、RAG 时，只能停留在“会用大模型”的层面，而无法真正判断：为什么上下文会有效、为什么模型能做长文本推理、为什么不同训练阶段会改变模型行为。</p>
+        <ul>
+          <li>为什么 Transformer 要用注意力机制替代纯递推。</li>
+          <li>Q、K、V 到底是什么，不是字母游戏，而是信息匹配机制。</li>
+          <li>为什么多头注意力、残差、LayerNorm 是稳定训练的必要部件。</li>
+          <li>为什么现在的大模型大多采用 Decoder-only 架构。</li>
+          <li>为什么模型能力不只来自参数数量，还来自数据、训练目标、SFT 和对齐。</li>
+        </ul>
+
+        <h2 id="goals">学习目标</h2>
+        <ul>
+          <li>能解释 Transformer 为什么比纯 RNN 更适合长依赖与并行训练。</li>
+          <li>能写出并解释 Self-Attention 与缩放点积注意力公式。</li>
+          <li>能说明 Q / K / V、多头注意力、Mask、FFN、LayerNorm 的作用。</li>
+          <li>能讲清预训练、SFT、对齐三阶段分别补什么能力。</li>
+          <li>能从演化角度解释大模型为什么会越来越大、越来越强。</li>
+        </ul>
+
+        <h2 id="symbols">公式符号表</h2>
+        <table>
+          <thead>
+            <tr><th>符号</th><th>含义</th><th>典型形状</th><th>说明</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>X</code></td><td>输入表示矩阵</td><td><code>L \times d_{model}</code></td><td><code>L</code> 是序列长度，<code>d_model</code> 是模型维度</td></tr>
+            <tr><td><code>Q</code></td><td>Query 矩阵</td><td><code>L \times d_k</code></td><td>表示“当前位置想找什么”</td></tr>
+            <tr><td><code>K</code></td><td>Key 矩阵</td><td><code>L \times d_k</code></td><td>表示“每个位置可供匹配的线索”</td></tr>
+            <tr><td><code>V</code></td><td>Value 矩阵</td><td><code>L \times d_v</code></td><td>表示“真正要被取走的信息内容”</td></tr>
+            <tr><td><code>d_k</code></td><td>Key / Query 维度</td><td>整数</td><td>用于缩放，防止分数过大</td></tr>
+            <tr><td><code>M</code></td><td>mask 矩阵</td><td><code>L \times L</code></td><td>控制哪些位置可见</td></tr>
+            <tr><td><code>h</code></td><td>注意力头数</td><td>整数</td><td>多头注意力中并行头的数量</td></tr>
+            <tr><td><code>H</code></td><td>中间隐藏表示</td><td><code>L \times d_{model}</code></td><td>block 内部表示</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="core">核心结论</h2>
+        <div class="box">
+          <strong>核心结论：</strong>Transformer 的真正突破，不是“把模型做得更大”，而是改变了序列信息交互方式。每个位置不再只能沿时间链条逐步继承历史，而是可以通过注意力机制直接查看上下文中所有相关位置。大模型后来的预训练、SFT、对齐和规模扩张，都是建立在这套高并行、强全局建模能力的骨架之上。
+        </div>
+
+        <h2 id="why-transformer">为什么 Transformer 出现</h2>
+        <p>RNN 和 LSTM 的历史价值非常大，但它们有三个结构性问题：</p>
+        <ul>
+          <li>序列处理必须串行，难以充分并行化训练。</li>
+          <li>长距离依赖必须沿时间步逐层传递，路径太长。</li>
+          <li>同一时刻的表示受到前面状态压缩质量影响，信息瓶颈明显。</li>
+        </ul>
+        <p>Transformer 的回答是：不要强迫信息只能沿时间链条传递，而是让每个位置直接与整个上下文做相关性匹配。这就是注意力机制的核心思想。</p>
+
+        <h2 id="self-attention">Self-Attention</h2>
+        <p>Self-Attention 解决的是：在处理当前位置时，模型应该看上下文中的哪些位置，以及各看多少。这里的“self”表示查询和被查询对象都来自同一个序列。</p>
+        <p>直观上，它相当于让序列中每个位置都问一句：“为了更新我自己，我现在最应该参考谁？”</p>
+        <p>和 RNN 最大的不同是，RNN 的依赖路径是固定的，必须从前一状态递推过来；Self-Attention 的依赖路径是可学习的，当前位置可以直接连接到任何相关位置。</p>
+
+        <h2 id="qkv">Q / K / V</h2>
+        <p>Transformer 不会直接拿输入表示做加权平均，而是先做三组线性投影：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$Q = XW_Q$$</div>
+          <div class="equation-main">$$K = XW_K$$</div>
+          <div class="equation-main">$$V = XW_V$$</div>
+        </div>
+        <p>它们的语义必须讲透：</p>
+        <ul>
+          <li><code>Q</code>：当前位置提出的查询，表示“我现在想找什么样的信息”。</li>
+          <li><code>K</code>：每个位置携带的匹配键，表示“我这里提供什么线索”。</li>
+          <li><code>V</code>：每个位置真正携带的值，表示“如果你觉得我相关，可以从我这里取走什么内容”。</li>
+        </ul>
+        <p>很多人只会背这三个词，却讲不出为什么要分三套投影。核心原因是：匹配关系和被取走的信息，不一定应该用同一个表示空间来承载。</p>
+
+        <h2 id="scaled-dot">缩放点积注意力</h2>
+        <div class="equation-block">
+          <div class="equation-main">$$\mathrm{Attention}(Q,K,V)=\mathrm{softmax}\left(\frac{QK^T}{\sqrt{d_k}} + M\right)V$$</div>
+        </div>
+        <p>这条公式一定要能逐项拆开：</p>
+        <ul>
+          <li><code>QK^T</code>：计算每个位置的 query 与所有位置 key 的相似度分数。</li>
+          <li><code>\sqrt{d_k}</code>：做缩放，防止维度大时点积分数过大，导致 softmax 太尖锐。</li>
+          <li><code>M</code>：mask 项，用于屏蔽不该看的位置。</li>
+          <li><code>softmax</code>：把分数变成总和为 1 的注意力权重分布。</li>
+          <li>最后乘 <code>V</code>：按权重加权聚合真正的信息内容。</li>
+        </ul>
+        <p>如果去掉矩阵形式，可以把它看成：当前位置对所有位置先打分，再对所有值向量做加权求和。</p>
+
+        <h2 id="mask">Mask 机制</h2>
+        <p>Mask 并不是附属细节，而是语言模型训练目标成立的必要条件。自回归语言模型在预测第 <code>t</code> 个位置时，不能偷看未来位置，否则训练目标就被破坏了。</p>
+        <p>因此，Decoder 中常用 causal mask，把当前位置之后的所有 token 位置分数直接屏蔽掉。这样模型只能利用当前位置及其之前的上下文。</p>
+
+        <h2 id="multihead">多头注意力</h2>
+        <p>单头注意力只能学一种相关性模式，而语言中的关系显然不止一种：有的关系是主谓依赖，有的是代词指代，有的是实体对应，有的是主题延续。多头注意力的目标，就是让模型在不同子空间中并行学习不同种类的关系。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$head_i = \mathrm{Attention}(Q_i, K_i, V_i)$$</div>
+          <div class="equation-main">$$\mathrm{MultiHead}(Q,K,V)=\mathrm{Concat}(head_1,\dots,head_h)W_O$$</div>
+        </div>
+        <p>这里：</p>
+        <ul>
+          <li><code>head_i</code> 表示第 <code>i</code> 个注意力头的输出。</li>
+          <li>每个头都有自己的一组投影矩阵。</li>
+          <li>所有头拼接后，再经过一个输出投影矩阵整合。</li>
+        </ul>
+        <p>多头的价值，不是简单“更大”，而是把不同关系模式拆开来学。</p>
+
+        <h2 id="residual">残差、FFN 与 LayerNorm</h2>
+        <p>Transformer 不只有注意力。一个 block 之所以稳定可训练，还依赖残差连接、前馈网络和层归一化。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$H' = \mathrm{LN}(H + \mathrm{MHA}(H))$$</div>
+          <div class="equation-main">$$H'' = \mathrm{LN}(H' + \mathrm{FFN}(H'))$$</div>
+        </div>
+        <p>这里：</p>
+        <ul>
+          <li><code>H</code> 是进入当前 block 的表示。</li>
+          <li><code>MHA</code> 是多头注意力输出。</li>
+          <li><code>FFN</code> 是位置独立前馈网络，通常是两层 MLP。</li>
+          <li><code>LN</code> 是 LayerNorm，用于稳定数值分布。</li>
+        </ul>
+        <p>残差连接帮助信息和梯度穿透更深层网络；FFN 提供额外非线性变换能力；LayerNorm 则帮助训练更稳定。</p>
+
+        <h2 id="block">Transformer Block</h2>
+        <p>把前面这些部件组装起来，一个标准 Decoder block 可以理解为：</p>
+        <ol>
+          <li>masked multi-head self-attention。</li>
+          <li>残差连接和 LayerNorm。</li>
+          <li>前馈网络 FFN。</li>
+          <li>再次残差连接和 LayerNorm。</li>
+        </ol>
+        <p>大模型看起来很复杂，但骨架并不神秘，本质上就是这种 block 的大规模堆叠。</p>
+
+        <h2 id="decoder-only">为什么大模型多用 Decoder-only</h2>
+        <p>现在很多通用大模型采用 Decoder-only 架构，原因很务实：</p>
+        <ul>
+          <li>自回归 next-token prediction 目标天然适合生成任务。</li>
+          <li>统一训练范式，文本生成、代码生成、对话都可落在同一目标上。</li>
+          <li>工程上更容易扩展为长文本生成和工具调用接口。</li>
+        </ul>
+        <p>这不意味着 Encoder-only 或 Encoder-Decoder 没价值，而是通用生成型大模型在当前路线下更偏向 Decoder-only。</p>
+
+        <h2 id="pretrain">预训练</h2>
+        <p>预训练解决的是“模型有没有通用语言和知识能力”。它通常用海量文本数据，通过 next-token prediction 进行训练。这个阶段学到的是语言统计结构、世界知识痕迹、代码模式和通用表示能力。</p>
+        <p>但预训练的模型虽然会续写，不一定会服从指令，也不一定符合人类偏好和安全要求。</p>
+
+        <h2 id="sft">监督微调 SFT</h2>
+        <p>SFT，Supervised Fine-Tuning，解决的是“模型能不能更像一个听指令的助手”。通过人工构造的指令-回答样本，模型会从“会续写”进一步变成“会按要求回答”。</p>
+        <p>SFT 常改变的不是底层语言能力本身，而是输出行为的接口形态：格式更稳、角色更明确、答题更贴近任务要求。</p>
+
+        <h2 id="alignment">对齐、偏好学习与 RLHF</h2>
+        <p>对齐阶段要解决的是“模型输出是否符合人类可接受性”。这包括：</p>
+        <ul>
+          <li>安全边界。</li>
+          <li>有帮助而不过度发散。</li>
+          <li>在不确定时更倾向于承认不确定。</li>
+          <li>回答风格更符合人类偏好。</li>
+        </ul>
+        <p>RLHF 是一种典型方案：先收集人类偏好数据，再训练奖励模型，最后让模型朝更高人类偏好方向优化。要注意，对齐不等于“提升智商”，更多是在调输出策略、风格和风险边界。</p>
+
+        <h2 id="scaling">规模定律与模型演化</h2>
+        <p>为什么模型越做越大？不是因为参数大就一定神奇，而是经验上发现：在一定范围内，模型规模、数据规模和训练计算量共同扩大时，损失和能力会持续改善。这就是规模定律在工程中的意义。</p>
+        <p>但这里必须强调两个现实判断：</p>
+        <ul>
+          <li>规模很重要，但不是全部。数据质量、去重、课程式训练、后训练流程同样重要。</li>
+          <li>规模提升带来的能力不是线性增加，有些能力会在某个区间突然变得明显，这就是所谓“能力涌现”的表象来源之一。</li>
+        </ul>
+
+        <h2 id="inference">推理能力为什么会涌现</h2>
+        <p>学生常会问：模型为什么看起来会推理？一个更谨慎的回答是：模型在大规模语言和任务分布中，学会了大量“可被语言表达出来的中间推导模式”。当训练规模、数据覆盖和上下文组织足够时，这些模式会表现成连贯的分步推理。</p>
+        <p>这并不意味着模型像人一样拥有统一、稳定、可验证的通用理性系统，而是意味着它已经能在很多任务分布上学到强大的条件生成策略。</p>
+
+        <h2 id="cases">案例拆解</h2>
+        <h3>案例 1：为什么长文本问答更依赖注意力结构</h3>
+        <p>因为问题答案可能只依赖长上下文中的少数几个片段。RNN 需要沿时间链条一路把信息传到末尾，而注意力可以让当前位置直接查看相关片段，路径更短，训练更容易。</p>
+
+        <h3>案例 2：为什么预训练强，不等于指令遵循强</h3>
+        <p>预训练学的是语言模式和知识统计，不天然保证模型按固定格式、角色和边界回答。SFT 的价值，正是在把“会续写”转成“会按任务要求输出”。</p>
+
+        <h3>案例 3：为什么大模型能力不能只看参数量</h3>
+        <p>两个参数规模接近的模型，可能因为语料质量、训练配方、SFT 数据、对齐流程不同，而表现差异很大。参数量是必要维度，但不是唯一决定因素。</p>
+
+        <h2 id="pitfalls">常见误区</h2>
+        <ul>
+          <li>把 QKV 当成需要死背的字母缩写，而不理解它们承担的是“匹配关系”和“信息内容”的分工。</li>
+          <li>认为 Transformer 的本质只是“可以并行”。并行重要，但真正核心是全局信息交互路径改变了。</li>
+          <li>认为 SFT 和 RLHF 在“增强模型智力”。更准确地说，它们主要在塑造行为接口、偏好和风险边界。</li>
+          <li>把大模型能力全部归因于参数规模，忽视训练目标、数据与后训练流程。</li>
+          <li>认为对齐后的模型更安全，所以可以直接无验证上线。对齐只会降低部分风险，不会消灭系统风险。</li>
+        </ul>
+
+        <h2 id="task">练习任务</h2>
+        <div class="box task"><strong>任务 1：</strong>解释为什么 Transformer 比纯 RNN 更适合长依赖建模。</div>
+        <div class="box task"><strong>任务 2：</strong>写出 Q / K / V 与缩放点积注意力的公式，并解释每一项含义。</div>
+        <div class="box task"><strong>任务 3：</strong>说明多头注意力为什么比单头注意力更有表达力。</div>
+        <div class="box task"><strong>任务 4：</strong>比较预训练、SFT、对齐三阶段分别补什么能力。</div>
+        <div class="box task"><strong>任务 5：</strong>说明为什么“模型更大”不等于“系统一定更好用”。</div>
+
+        <h2 id="answers">参考答案</h2>
+        <p><strong>任务 1 参考答案：</strong>因为 Transformer 中每个位置可以直接与整个上下文做注意力交互，不必沿时间步逐层传递信息，因此长距离依赖的路径更短，也更容易并行训练。</p>
+        <p><strong>任务 2 参考答案：</strong><code>Q=XW_Q</code>、<code>K=XW_K</code>、<code>V=XW_V</code>，注意力公式为 <code>softmax((QK^T/√d_k)+M)V</code>。其中 <code>QK^T</code> 给出匹配分数，<code>√d_k</code> 做缩放，<code>M</code> 控制可见性，乘 <code>V</code> 则完成信息聚合。</p>
+        <p><strong>任务 3 参考答案：</strong>因为多头注意力允许模型在不同子空间中并行学习不同关系模式，例如语法关系、实体关系、主题延续关系等，表达力比单一匹配模式更强。</p>
+        <p><strong>任务 4 参考答案：</strong>预训练补通用语言与知识能力，SFT 补指令遵循与任务格式，对齐补偏好、安全边界和可接受输出行为。</p>
+        <p><strong>任务 5 参考答案：</strong>因为系统是否好用还取决于提示设计、上下文组织、工具接入、RAG 质量、评估、监控和流程治理。模型能力只是底座，不是整个系统。</p>
+
+        <h2 id="review">课后复盘</h2>
+        <ol>
+          <li>为什么说 Transformer 的本质是信息交互方式的改变，而不是简单堆深。</li>
+          <li>Q、K、V 各自承担什么角色，为什么不能混成一个表示。</li>
+          <li>多头注意力、残差和 LayerNorm 各自解决什么问题。</li>
+          <li>为什么现代大模型不能只看预训练，还必须看 SFT 和对齐。</li>
+          <li>规模定律为什么有效，但为什么又不是全部答案。</li>
+        </ol>
+
+        <h2 id="acceptance">验收标准</h2>
+        <ul>
+          <li>能讲清 Self-Attention、QKV、Mask、多头注意力、FFN、LayerNorm 的作用。</li>
+          <li>能把 Transformer 与 RNN / LSTM 的差异讲清楚，而不是只说“更先进”。</li>
+          <li>能解释预训练、SFT、对齐三阶段的训练链路。</li>
+          <li>能说明大模型能力来自架构、数据、目标和后训练的共同作用。</li>
+          <li>能为后续 Prompt、工具调用和 Agent 课程打下真实底层理解。</li>
+        </ul>
+
+        <div class="next">下一课：<a href="08-team-practice.html">Prompt 与 Context Engineering</a></div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>第 5 课：经典深度学习架构</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+  <script defer src="../assets/vendor/katex/katex.min.js"></script>
+  <script defer src="../assets/vendor/katex/auto-render.min.js"></script>
+  <script defer>
+    document.addEventListener("DOMContentLoaded", function () {
+      renderMathInElement(document.body, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "\\[", right: "\\]", display: true },
+          { left: "$", right: "$", display: false },
+          { left: "\\(", right: "\\)", display: false }
+        ],
+        throwOnError: false
+      });
+    });
+  </script>
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <a href="../index.html">返回课程首页</a>
+      <a href="#problem">本课解决什么问题</a>
+      <a href="#goals">学习目标</a>
+      <a href="#symbols">结构符号表</a>
+      <a href="#core">核心结论</a>
+      <a href="#why-architecture">为什么需要不同架构</a>
+      <a href="#mlp-limit">全连接网络的局限</a>
+      <a href="#cnn">卷积神经网络 CNN</a>
+      <a href="#conv-formula">卷积公式与参数含义</a>
+      <a href="#cnn-handcalc">CNN 手算示例</a>
+      <a href="#rnn">循环神经网络 RNN</a>
+      <a href="#bptt">时间反向传播 BPTT</a>
+      <a href="#lstm">LSTM</a>
+      <a href="#gru">GRU</a>
+      <a href="#seq2seq">Seq2Seq</a>
+      <a href="#attention">Attention 机制</a>
+      <a href="#minimal">最小实现思路</a>
+      <a href="#comparison">架构对比</a>
+      <a href="#selection">任务选型原则</a>
+      <a href="#cases">案例拆解</a>
+      <a href="#pitfalls">常见误区</a>
+      <a href="#task">练习任务</a>
+      <a href="#answers">参考答案</a>
+      <a href="#review">课后复盘</a>
+      <a href="#acceptance">验收标准</a>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="kicker">Lesson 05</div>
+        <h1>经典深度学习架构</h1>
+        <p>这一课不是背模型名词，而是理解“为什么图像、语音、文本序列不能都用同一种网络结构随便处理”。CNN、RNN、LSTM、GRU、Seq2Seq、Attention 的差异，本质上是不同的数据结构先验被编码进了网络里。学完这课，学生应该能回答：为什么这些架构会出现，它们到底解决了什么旧问题，以及为什么最终会演化到 Transformer。</p>
+      </section>
+
+      <section class="content">
+        <h2 id="problem">本课解决什么问题</h2>
+        <p>前面几课已经把训练闭环讲清楚了：输入进入模型，模型输出预测，损失衡量误差，梯度推动参数更新。但一个关键问题还没有解决：模型结构凭什么这样设计？为什么图像识别里 CNN 曾长期占主导，为什么序列任务里出现了 RNN 和 LSTM，为什么机器翻译后来又转向了 Attention？</p>
+        <p>如果这件事不讲透，学生就会陷入一种常见误区：把深度学习架构理解成一个模型清单，靠死记“图像用 CNN，文本用 RNN，后来都换 Transformer”来应付问题。这样的理解没有迁移能力。真正有迁移能力的理解是：你必须看懂数据结构，再看懂模型如何把这种结构利用起来。</p>
+        <ul>
+          <li>为什么单纯的全连接网络不适合直接处理图像和长序列。</li>
+          <li>卷积、递推、门控、注意力分别试图利用什么结构先验。</li>
+          <li>经典架构的瓶颈是什么，后续架构为什么会继续演化。</li>
+          <li>如何从任务本身出发，而不是从流行名词出发做架构选型。</li>
+        </ul>
+
+        <h2 id="goals">学习目标</h2>
+        <ul>
+          <li>能解释 CNN、RNN、LSTM、GRU、Seq2Seq、Attention 各自解决什么问题。</li>
+          <li>能说清这些架构分别把什么归纳偏置编码进了网络。</li>
+          <li>能读懂卷积公式、RNN 递推公式、LSTM 门控公式，并解释每个符号。</li>
+          <li>能手算一个最简单卷积输出和一个最简单递推过程。</li>
+          <li>能把经典架构的演化逻辑连接到下一课的语言模型与 Transformer。</li>
+        </ul>
+
+        <h2 id="symbols">结构符号表</h2>
+        <table>
+          <thead>
+            <tr><th>符号</th><th>含义</th><th>典型形状</th><th>主要出现位置</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>X</code></td><td>输入特征图或输入序列</td><td>图像中常为 <code>H \times W \times C</code></td><td>CNN</td></tr>
+            <tr><td><code>K</code></td><td>卷积核</td><td><code>K_h \times K_w \times C</code></td><td>CNN</td></tr>
+            <tr><td><code>S</code></td><td>步幅 stride</td><td>整数</td><td>CNN</td></tr>
+            <tr><td><code>P</code></td><td>padding 大小</td><td>整数</td><td>CNN</td></tr>
+            <tr><td><code>x_t</code></td><td>第 <code>t</code> 个时间步输入</td><td>向量</td><td>RNN / LSTM / GRU</td></tr>
+            <tr><td><code>h_t</code></td><td>第 <code>t</code> 个隐藏状态</td><td>向量</td><td>RNN / LSTM / GRU</td></tr>
+            <tr><td><code>c_t</code></td><td>第 <code>t</code> 个单元状态</td><td>向量</td><td>LSTM</td></tr>
+            <tr><td><code>f_t, i_t, o_t</code></td><td>遗忘门、输入门、输出门</td><td>向量，元素值常在 <code>(0,1)</code></td><td>LSTM</td></tr>
+            <tr><td><code>z_t</code></td><td>门控前的线性组合</td><td>向量</td><td>RNN / LSTM / GRU</td></tr>
+            <tr><td><code>\alpha_{t,s}</code></td><td>第 <code>t</code> 个输出对第 <code>s</code> 个输入的注意力权重</td><td>标量</td><td>Attention</td></tr>
+            <tr><td><code>context_t</code></td><td>当前解码时刻聚合到的上下文向量</td><td>向量</td><td>Seq2Seq + Attention</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="core">核心结论</h2>
+        <div class="box">
+          <strong>核心结论：</strong>经典深度学习架构的差异，不是“谁更高级”，而是谁利用了什么数据结构先验。CNN 假设局部空间模式会重复出现；RNN 假设序列信息要沿时间递推；LSTM 和 GRU 假设记忆需要被门控管理；Attention 则进一步放弃固定递推路径，让模型直接学习“当前该看哪里”。
+        </div>
+        <p>这也是为什么架构演化总在发生。不是旧模型“完全没用”，而是任务规模、序列长度和训练效率提出了更高要求，旧归纳偏置逐渐不够用了。</p>
+
+        <h2 id="why-architecture">为什么需要不同架构</h2>
+        <p>神经网络从最抽象的角度看，都是函数逼近器。但如果你完全不把数据结构利用起来，模型虽然理论上也能学，现实里却往往参数巨大、训练缓慢、泛化差。架构设计的根本目的，就是把“这个任务的数据长什么样”提前写进模型结构里。</p>
+        <p>可以把它理解成三件事：</p>
+        <ul>
+          <li>减少无谓的参数自由度，让模型不必从零学会一切。</li>
+          <li>让模型更容易捕捉真正重要的关系，例如图像的局部纹理或序列的时间依赖。</li>
+          <li>提升训练效率和泛化稳定性。</li>
+        </ul>
+
+        <h2 id="mlp-limit">全连接网络的局限</h2>
+        <p>如果把一张 <code>224 x 224 x 3</code> 的图像直接拉平成长向量，再喂给全连接网络，模型首先会失去空间邻接结构。对于图像来说，“左上角一个边缘”和“右下角一个边缘”其实应该由相似的检测器处理，但全连接层会把每个位置当成完全不同的参数连接，导致参数量暴涨。</p>
+        <p>对于序列也是一样。把一句话直接展平，模型看不到时间顺序的递进关系，也不知道当前位置和上一个位置是什么关系。全连接网络当然可以近似这些规律，但它必须用大量参数去重新学出这些结构。</p>
+        <div class="box warning">
+          <strong>关键提醒：</strong>架构设计不是为了“让论文更炫”，而是为了把本来需要用大量样本和参数才能学出来的结构关系，提前作为归纳偏置放进模型里。
+        </div>
+
+        <h2 id="cnn">卷积神经网络 CNN</h2>
+        <p>CNN 解决的是局部空间结构问题。图像中的边缘、角点、纹理、局部形状，会在不同位置重复出现。CNN 用卷积核在整张图上滑动，本质上是在寻找“同一种局部模式是否出现在不同位置”。</p>
+        <p>CNN 的两个核心思想必须讲清：</p>
+        <ul>
+          <li>局部连接：一个神经元不看整张图，只看一个小窗口。</li>
+          <li>参数共享：同一个卷积核在整张图的不同位置重复使用。</li>
+        </ul>
+        <p>局部连接让模型聚焦邻域结构，参数共享则把“同一种模式在不同位置都可能出现”这个先验直接写进网络。正因为如此，CNN 比 MLP 更适合图像。</p>
+
+        <h2 id="conv-formula">卷积公式与参数含义</h2>
+        <p>最简单的二维卷积输出可以写成：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$Y_{i,j} = \sum_{u=1}^{K_h} \sum_{v=1}^{K_w} K_{u,v} X_{i+u-1, j+v-1} + b$$</div>
+        </div>
+        <p>这条公式里每个参数都要能解释：</p>
+        <ul>
+          <li><code>X</code> 是输入特征图。</li>
+          <li><code>K</code> 是卷积核权重模板。</li>
+          <li><code>Y_{i,j}</code> 是输出特征图在位置 <code>(i,j)</code> 的值。</li>
+          <li><code>u, v</code> 是卷积核窗口内的坐标。</li>
+          <li><code>b</code> 是偏置项。</li>
+        </ul>
+        <p>如果考虑步幅和填充，输出尺寸还满足：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$H_{out} = \left\lfloor \frac{H_{in} + 2P - K_h}{S} \right\rfloor + 1$$</div>
+          <div class="equation-main">$$W_{out} = \left\lfloor \frac{W_{in} + 2P - K_w}{S} \right\rfloor + 1$$</div>
+        </div>
+        <p>这里：</p>
+        <ul>
+          <li><code>H_in, W_in</code> 是输入高和宽。</li>
+          <li><code>K_h, K_w</code> 是卷积核高和宽。</li>
+          <li><code>P</code> 是 padding 大小。</li>
+          <li><code>S</code> 是 stride。</li>
+        </ul>
+
+        <h2 id="cnn-handcalc">CNN 手算示例</h2>
+        <p>下面用一个最小例子手算一次卷积，建立真正的直觉。</p>
+        <pre><code>输入 X =
+[[1, 2, 0, 1],
+ [0, 1, 3, 1],
+ [2, 1, 0, 2],
+ [1, 0, 1, 1]]
+
+卷积核 K =
+[[1, 0],
+ [-1, 1]]</code></pre>
+        <p>如果步幅为 1、padding 为 0，那么左上角第一个输出位置的值是：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$Y_{1,1} = 1\cdot1 + 0\cdot2 + (-1)\cdot0 + 1\cdot1 = 2$$</div>
+        </div>
+        <p>也就是说，卷积核把输入左上角一个 <code>2 x 2</code> 小窗口拿出来，与卷积核逐元素相乘再求和。后面的位置也是同样的规则，只是窗口往右下滑动。</p>
+        <p>学生如果真正能把这个过程手算出来，就不会再把卷积理解成“某种神秘图像黑科技”。卷积本质上只是局部线性计算加共享权重。</p>
+
+        <h3>池化为什么有用</h3>
+        <p>池化层的作用不是“让网络更深”，而是进行局部汇聚和降采样。最大池化会保留局部最强激活，平均池化会保留局部平均响应。它们都在帮助网络逐步扩大感受野，并降低空间分辨率带来的计算负担。</p>
+
+        <h2 id="rnn">循环神经网络 RNN</h2>
+        <p>图像强调空间局部结构，序列则强调时间顺序结构。RNN 的核心思想是：当前时刻不只看当前输入，还要看前一时刻的摘要记忆。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$h_t = \phi(W_x x_t + W_h h_{t-1} + b_h)$$</div>
+          <div class="equation-main">$$y_t = W_y h_t + b_y$$</div>
+        </div>
+        <p>每个符号的意义如下：</p>
+        <ul>
+          <li><code>x_t</code>：第 <code>t</code> 个时间步输入。</li>
+          <li><code>h_{t-1}</code>：上一时刻隐藏状态，表示历史摘要。</li>
+          <li><code>W_x</code>：当前输入到隐藏状态的权重矩阵。</li>
+          <li><code>W_h</code>：上一隐藏状态到当前隐藏状态的权重矩阵。</li>
+          <li><code>b_h</code>：隐藏层偏置。</li>
+          <li><code>\phi</code>：非线性函数，常用 <code>tanh</code> 或 <code>ReLU</code> 变体。</li>
+          <li><code>y_t</code>：当前时刻输出。</li>
+        </ul>
+        <p>RNN 的优点，是它天然处理变长序列，且参数在时间维度共享。也就是说，处理第 1 个词和第 100 个词时，用的是同一套递推规则。</p>
+
+        <h3>一个最小递推直觉</h3>
+        <p>如果第 1 个时间步读到了“今天”，第 2 个时间步读到了“下雨”，那么 <code>h_2</code> 理论上就应该同时带着“今天”和“下雨”的摘要。RNN 的隐藏状态，正是在承担这种历史压缩工作。</p>
+
+        <h2 id="bptt">时间反向传播 BPTT</h2>
+        <p>RNN 的训练不是按单个时刻分别求导，而是要把时间展开之后再做反向传播，这叫 BPTT，Backpropagation Through Time。</p>
+        <p>一个关键递推关系是：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$\frac{\partial L}{\partial h_t} = \frac{\partial L_t}{\partial h_t} + \frac{\partial L}{\partial h_{t+1}} \frac{\partial h_{t+1}}{\partial h_t}$$</div>
+        </div>
+        <p>这条式子告诉你：当前时刻的梯度，不只来自当前损失，还来自未来时刻沿递推链条反传回来的影响。</p>
+        <p>问题也正出在这里。如果这条链很长，梯度会不断乘上很多雅可比项，结果可能越来越小，形成梯度消失；也可能越来越大，形成梯度爆炸。普通 RNN 在长依赖任务上难训练，本质原因就在这里。</p>
+
+        <h2 id="lstm">LSTM</h2>
+        <p>LSTM 的核心改进，不是“更复杂”，而是给记忆流加了门。它把普通 RNN 那种只能靠一个隐藏状态硬扛所有历史信息的方式，改成了“哪些信息保留、哪些信息写入、哪些信息输出”都由网络自己学习控制。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$f_t = \sigma(W_f [h_{t-1}, x_t] + b_f)$$</div>
+          <div class="equation-main">$$i_t = \sigma(W_i [h_{t-1}, x_t] + b_i)$$</div>
+          <div class="equation-main">$$\tilde{c}_t = \tanh(W_c [h_{t-1}, x_t] + b_c)$$</div>
+          <div class="equation-main">$$c_t = f_t \odot c_{t-1} + i_t \odot \tilde{c}_t$$</div>
+          <div class="equation-main">$$o_t = \sigma(W_o [h_{t-1}, x_t] + b_o)$$</div>
+          <div class="equation-main">$$h_t = o_t \odot \tanh(c_t)$$</div>
+        </div>
+        <p>这些参数一定要解释清楚：</p>
+        <ul>
+          <li><code>f_t</code>：遗忘门，控制旧记忆保留多少。</li>
+          <li><code>i_t</code>：输入门，控制新信息写入多少。</li>
+          <li><code>\tilde{c}_t</code>：候选记忆，表示当前时刻准备写入的新内容。</li>
+          <li><code>c_t</code>：单元状态，是长期记忆主通道。</li>
+          <li><code>o_t</code>：输出门，控制当前要暴露多少记忆给隐藏状态。</li>
+          <li><code>h_t</code>：当前对外暴露的隐藏状态。</li>
+        </ul>
+        <p>看一个极简数值例子：</p>
+        <div class="equation-block">
+          <div class="equation-main">$$c_{t-1}=0.8,\quad f_t=0.9,\quad i_t=0.2,\quad \tilde{c}_t=0.5$$</div>
+          <div class="equation-main">$$c_t = 0.9\times0.8 + 0.2\times0.5 = 0.82$$</div>
+        </div>
+        <p>这表示模型选择保留大部分旧记忆，只写入少量新信息。门控的价值，就在于它让“记忆如何流动”从固定规则变成了可学习规则。</p>
+
+        <h2 id="gru">GRU</h2>
+        <p>GRU 可以看成 LSTM 的轻量化版本。它合并了一部分门控结构，参数更少，训练更快，但核心思想相同：让网络学会控制历史信息与新信息的混合比例。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$z_t = \sigma(W_z [h_{t-1}, x_t])$$</div>
+          <div class="equation-main">$$r_t = \sigma(W_r [h_{t-1}, x_t])$$</div>
+          <div class="equation-main">$$\tilde{h}_t = \tanh(W_h [r_t \odot h_{t-1}, x_t])$$</div>
+          <div class="equation-main">$$h_t = (1-z_t) \odot h_{t-1} + z_t \odot \tilde{h}_t$$</div>
+        </div>
+        <p>其中：</p>
+        <ul>
+          <li><code>z_t</code> 控制更新多少新状态。</li>
+          <li><code>r_t</code> 控制看旧状态的程度。</li>
+          <li><code>\tilde{h}_t</code> 是候选隐藏状态。</li>
+        </ul>
+        <p>工程上常把 GRU 看成“更省参数的 LSTM 近似方案”。</p>
+
+        <h2 id="seq2seq">Seq2Seq</h2>
+        <p>Seq2Seq 的目标，是把一个变长输入序列映射到另一个变长输出序列。比如机器翻译、摘要、对话生成。经典 Seq2Seq 分两部分：</p>
+        <ul>
+          <li>编码器：读入输入序列，得到一个中间表示。</li>
+          <li>解码器：根据这个表示逐步生成输出序列。</li>
+        </ul>
+        <p>它的重要意义，是第一次把“输入和输出长度都不固定”的任务系统化了。但早期 Seq2Seq 往往有一个明显瓶颈：编码器必须把整段输入压缩进一个固定长度表示里。输入越长，信息损失越严重。</p>
+
+        <h3>Teacher Forcing 为什么出现</h3>
+        <p>训练解码器时，通常不会每一步都喂它自己的预测，而是把真实上一个 token 喂进去，这叫 teacher forcing。这样训练更稳定，但也会带来训练时和推理时不完全一致的问题。</p>
+
+        <h2 id="attention">Attention 机制</h2>
+        <p>Attention 的出现，本质上是为了打破 Seq2Seq 固定长度表示的瓶颈。它允许解码器在生成当前输出时，直接查看输入序列中最相关的位置，而不是只能依赖一个被压缩的全局向量。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$score_{t,s} = score(h_t, s_s)$$</div>
+          <div class="equation-main">$$\alpha_{t,s} = \frac{\exp(score_{t,s})}{\sum_j \exp(score_{t,j})}$$</div>
+          <div class="equation-main">$$context_t = \sum_s \alpha_{t,s} s_s$$</div>
+        </div>
+        <p>这里：</p>
+        <ul>
+          <li><code>h_t</code> 是当前解码时刻状态。</li>
+          <li><code>s_s</code> 是输入序列第 <code>s</code> 个位置的编码表示。</li>
+          <li><code>score_{t,s}</code> 是当前输出对输入位置 <code>s</code> 的相关性分数。</li>
+          <li><code>\alpha_{t,s}</code> 是归一化后的注意力权重。</li>
+          <li><code>context_t</code> 是当前时刻聚合得到的上下文向量。</li>
+        </ul>
+        <p>这意味着：解码器在每一步都可以“回头看”输入序列，而不是把希望全压在一个固定摘要里。Attention 直接为后续 Transformer 铺路。</p>
+
+        <h2 id="minimal">最小实现思路</h2>
+        <h3>最小卷积前向伪代码</h3>
+        <pre><code>for i in output_height:
+    for j in output_width:
+        patch = X[i:i+Kh, j:j+Kw]
+        Y[i, j] = sum(patch * K) + b</code></pre>
+
+        <h3>最小 RNN 前向伪代码</h3>
+        <pre><code>h = h0
+for t in range(T):
+    h = tanh(Wx @ x[t] + Wh @ h + bh)
+    y[t] = Wy @ h + by</code></pre>
+        <p>学生如果能把这两段伪代码和前面的公式对上，就已经开始从“会背模型”进入“能自己做最小实现”的阶段了。</p>
+
+        <h2 id="comparison">架构对比</h2>
+        <table>
+          <thead>
+            <tr><th>架构</th><th>擅长数据结构</th><th>核心优点</th><th>主要限制</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>CNN</td><td>图像、局部二维结构</td><td>参数共享、局部模式提取强</td><td>不天然适合长程全局依赖</td></tr>
+            <tr><td>RNN</td><td>短到中等长度序列</td><td>自然处理时间递推</td><td>长依赖难学，训练串行</td></tr>
+            <tr><td>LSTM</td><td>较长序列</td><td>门控改善长依赖记忆</td><td>结构更复杂，依然串行</td></tr>
+            <tr><td>GRU</td><td>较长序列</td><td>参数较少，训练更轻</td><td>表达上略弱于完整 LSTM</td></tr>
+            <tr><td>Seq2Seq</td><td>序列到序列任务</td><td>统一建模输入输出序列</td><td>固定向量瓶颈明显</td></tr>
+            <tr><td>Attention</td><td>对齐和长依赖建模</td><td>动态查看相关位置</td><td>真正威力要到 Transformer 才完全释放</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="selection">任务选型原则</h2>
+        <ul>
+          <li>如果任务核心是局部空间模式复用，例如图像边缘、纹理、局部部件，优先想到 CNN。</li>
+          <li>如果任务本质是时间序列递推，例如早期语音帧序列或传感器序列，可先从 RNN / LSTM 的角度理解。</li>
+          <li>如果任务是输入输出都为序列的映射，例如翻译、摘要、问答生成，Seq2Seq 是必要历史阶段。</li>
+          <li>如果任务明显受长距离依赖和对齐关系影响，就必须关注 Attention 机制。</li>
+          <li>今天很多任务最终会落到 Transformer，但你不能因为结论是 Transformer，就跳过“它到底解决了哪些旧架构瓶颈”。</li>
+        </ul>
+
+        <h2 id="cases">案例拆解</h2>
+        <h3>案例 1：图像分类为什么 CNN 比 MLP 更自然</h3>
+        <p>图像中同一种边缘模式会在不同位置重复出现，CNN 的参数共享正适合这一事实。MLP 当然也能学，但它必须为每个位置单独学一套连接，效率和样本利用率都更差。</p>
+
+        <h3>案例 2：为什么普通 RNN 难以做好长文本情感分析</h3>
+        <p>因为长文本中的关键信号可能早早出现，但要影响到最后分类结果，信息必须沿着很长的时间链条传递。普通 RNN 很容易在链条中逐渐丢失这种信号，LSTM 和 Attention 都是在缓解这一问题。</p>
+
+        <h3>案例 3：为什么机器翻译从 Seq2Seq 走向 Attention</h3>
+        <p>翻译时，输出句子的某个词往往只和输入句子局部几个词最相关。如果所有输入都被压进一个固定向量，解码器很难知道“当前该对应输入哪里”。Attention 让这种对齐关系显式化，因此效果显著改善。</p>
+
+        <h2 id="pitfalls">常见误区</h2>
+        <ul>
+          <li>把不同架构理解成“模型排行榜”。真正关键是它利用了什么先验，而不是名字更新不更新。</li>
+          <li>认为 CNN 只适用于图像。它的核心是局部模式提取，所以一维卷积也常用于时间序列和语音。</li>
+          <li>认为 LSTM 已经过时，所以没必要学。事实上，它是理解长依赖问题和门控思想的最佳教材。</li>
+          <li>把 Attention 理解成“加权平均的小技巧”。它真正改变的是信息交互路径。</li>
+          <li>直接跳到 Transformer，而不知道它到底在替代哪些东西。这样后面讲大模型时会缺少演化逻辑。</li>
+        </ul>
+
+        <h2 id="task">练习任务</h2>
+        <div class="box task"><strong>任务 1：</strong>解释为什么图像直接拉平成向量再送入全连接网络，不是一个自然的建模方式。</div>
+        <div class="box task"><strong>任务 2：</strong>手算一次最小卷积操作，写出窗口、卷积核和输出值。</div>
+        <div class="box task"><strong>任务 3：</strong>用自己的话解释普通 RNN 为什么会出现长依赖困难。</div>
+        <div class="box task"><strong>任务 4：</strong>说明 LSTM 中遗忘门、输入门、输出门各自在控制什么。</div>
+        <div class="box task"><strong>任务 5：</strong>解释 Seq2Seq 为什么需要 Attention，而不是只靠一个固定长度上下文向量。</div>
+
+        <h2 id="answers">参考答案</h2>
+        <p><strong>任务 1 参考答案：</strong>因为拉平后图像的空间邻接结构会被破坏，模型看不到局部模式重复这一事实。全连接网络会为不同位置分别学习大量冗余参数，而 CNN 通过局部连接和参数共享把这种结构先验直接编码进网络。</p>
+        <p><strong>任务 2 参考答案：</strong>如果输入窗口是 <code>[[1,2],[0,1]]</code>，卷积核是 <code>[[1,0],[-1,1]]</code>，则输出为 <code>1*1 + 2*0 + 0*(-1) + 1*1 = 2</code>。</p>
+        <p><strong>任务 3 参考答案：</strong>因为 RNN 的梯度要沿时间链条反向传播，会不断乘上递推项对应的导数。序列越长，梯度越容易在连乘中变得极小或极大，分别对应梯度消失和梯度爆炸。</p>
+        <p><strong>任务 4 参考答案：</strong>遗忘门控制旧记忆保留多少，输入门控制新信息写入多少，输出门控制当前时刻对外暴露多少内部记忆。</p>
+        <p><strong>任务 5 参考答案：</strong>因为固定长度上下文向量会形成信息瓶颈，长输入尤其严重。Attention 让解码器在每一步都能重新查看输入序列中最相关的位置，从而更好地处理对齐和长依赖。</p>
+
+        <h2 id="review">课后复盘</h2>
+        <ol>
+          <li>为什么说架构设计的本质，是把数据结构先验编码进模型。</li>
+          <li>CNN 的参数共享节省的到底是什么。</li>
+          <li>RNN 为什么天然适合序列，但又难处理长依赖。</li>
+          <li>LSTM 相比普通 RNN，到底新增了什么能力。</li>
+          <li>Attention 为什么是经典架构演化到 Transformer 的关键桥梁。</li>
+        </ol>
+
+        <h2 id="acceptance">验收标准</h2>
+        <ul>
+          <li>能清楚说明 CNN、RNN、LSTM、GRU、Seq2Seq、Attention 各自的设计动机。</li>
+          <li>能读懂并解释卷积公式、RNN 递推公式、LSTM 门控公式中的关键参数。</li>
+          <li>能手算一个最小卷积结果，并解释 RNN 的状态递推过程。</li>
+          <li>能根据任务的数据结构做初步架构选型。</li>
+          <li>能把本课内容自然衔接到下一课的语言模型底层原理。</li>
+        </ul>
+
+        <div class="next">下一课：<a href="06-rag-knowledge-base.html">语言模型底层原理</a></div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

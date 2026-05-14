@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>第 9 课：工具调用与 AI CLI</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+  <script defer src="../assets/vendor/katex/katex.min.js"></script>
+  <script defer src="../assets/vendor/katex/auto-render.min.js"></script>
+  <script defer>
+    document.addEventListener("DOMContentLoaded", function () {
+      renderMathInElement(document.body, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "\\[", right: "\\]", display: true },
+          { left: "$", right: "$", display: false },
+          { left: "\\(", right: "\\)", display: false }
+        ],
+        throwOnError: false
+      });
+    });
+  </script>
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <a href="../index.html">返回课程首页</a>
+      <a href="#problem">本课解决什么问题</a>
+      <a href="#goals">学习目标</a>
+      <a href="#symbols">结构符号表</a>
+      <a href="#core">核心结论</a>
+      <a href="#why-tools">为什么需要工具调用</a>
+      <a href="#protocol">工具协议是什么</a>
+      <a href="#schema-contract">函数调用 Schema 与参数契约</a>
+      <a href="#runtime">模型与运行时分工</a>
+      <a href="#state-loop">状态、动作、观察闭环</a>
+      <a href="#shell">Shell 工具原理与风险</a>
+      <a href="#patch">补丁编辑为什么重要</a>
+      <a href="#permissions">沙箱、审批与最小授权</a>
+      <a href="#risk-grading">危险动作分级与审批表</a>
+      <a href="#extensions">扩展机制：Skill / MCP / Plugin 的系统位置</a>
+      <a href="#write-skill">如何写一个 Skill</a>
+      <a href="#skill-manifest">Skill 清单模板</a>
+      <a href="#skill-example">完整 Skill 示例</a>
+      <a href="#verification">验证与收口</a>
+      <a href="#minimal">最小 AI CLI 实现思路</a>
+      <a href="#cases">案例拆解</a>
+      <a href="#pitfalls">常见误区</a>
+      <a href="#task">练习任务</a>
+      <a href="#answers">参考答案</a>
+      <a href="#review">课后复盘</a>
+      <a href="#acceptance">验收标准</a>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="kicker">Lesson 09</div>
+        <h1>工具调用与 AI CLI</h1>
+        <p>从这一课开始，模型不再只是“生成答案”，而是要“借助系统完成任务”。但要先建立一个非常重要的认知：模型本身并不会直接碰你的文件、终端和网络。模型只会输出一个结构化动作请求，真正执行动作的是运行时。AI CLI 的本质不是聊天版命令行，而是一个带权限约束、状态闭环和验证机制的受控任务执行系统。</p>
+      </section>
+
+      <section class="content">
+        <h2 id="problem">本课解决什么问题</h2>
+        <p>为什么大模型在聊天框里只能“建议你去执行某个命令”，而在 AI CLI 里却能真的读文件、跑构建、改代码？为什么有时它能顺利完成任务，有时却被沙箱和审批拦住？为什么成熟的编码代理一定强调补丁编辑、最小修改、验证闭环和权限控制？这些问题如果不讲清，大家会把“模型变强了”误认为“模型获得了系统能力”。</p>
+        <p>这一课要讲透的是：工具能力不属于模型本体，而属于模型外部的执行环境。模型负责决策，运行时负责执行，策略系统负责限制，验证环节负责收口。只有这四层组合起来，AI CLI 才能从“会说”升级为“能做而且不容易做坏”。</p>
+
+        <h2 id="goals">学习目标</h2>
+        <ul>
+          <li>能严格区分模型、工具、运行时、策略系统各自的职责。</li>
+          <li>能理解工具调用为什么本质上仍然是结构化 token 预测。</li>
+          <li>能描述一个 AI CLI 的基本执行闭环：观察、决策、执行、验证、收口。</li>
+          <li>能说明 shell、补丁编辑、网页搜索等工具为什么风险等级不同。</li>
+          <li>能解释为什么权限边界和审批机制是工程系统的前置条件，而不是附加功能。</li>
+        </ul>
+
+        <h2 id="symbols">结构符号表</h2>
+        <table>
+          <thead>
+            <tr><th>符号</th><th>含义</th><th>说明</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>S_t</code></td><td>第 <code>t</code> 轮状态</td><td>包括任务目标、当前上下文、已知事实、最近观察结果</td></tr>
+            <tr><td><code>A_t</code></td><td>第 <code>t</code> 轮动作</td><td>模型在当前状态下选择的动作，例如回复、读文件、跑命令、打补丁</td></tr>
+            <tr><td><code>O_t</code></td><td>第 <code>t</code> 轮观察</td><td>工具执行后返回的输出、错误、日志、diff、测试结果</td></tr>
+            <tr><td><code>R</code></td><td>Runtime，运行时</td><td>真正执行工具调用的系统层，不是模型本身</td></tr>
+            <tr><td><code>P</code></td><td>Policy，策略约束</td><td>沙箱、审批、权限、前缀规则、危险操作限制</td></tr>
+            <tr><td><code>T_i</code></td><td>第 <code>i</code> 个工具</td><td>例如 shell、apply_patch、web_search、image_view</td></tr>
+            <tr><td><code>args_i</code></td><td>工具参数</td><td>工具需要的结构化输入，例如命令、路径、patch 文本</td></tr>
+            <tr><td><code>V</code></td><td>Verification，验证函数</td><td>判断动作后结果是否满足任务目标，例如测试、构建、格式校验</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="core">核心结论</h2>
+        <div class="box">
+          <strong>核心结论：</strong>工具调用不是模型“亲手操作系统”，而是模型生成一个符合协议的动作描述，运行时在策略约束下代为执行，再把真实世界的观察结果返回给模型。AI CLI 的真正价值，不是会调用命令，而是能把“决策、执行、观察、验证”串成闭环，并且把权限风险控制在可接受范围内。
+        </div>
+        <div class="equation-block">
+          <div class="equation-main">$$A_t = \pi(S_t)$$</div>
+          <div class="equation-note">给定当前状态，模型策略 \(\pi\) 决定下一步动作</div>
+        </div>
+        <div class="equation-block">
+          <div class="equation-main">$$O_t = R(A_t, P)$$</div>
+          <div class="equation-note">运行时在策略约束 \(P\) 下执行动作 \(A_t\)，返回观察结果 \(O_t\)</div>
+        </div>
+        <div class="equation-block">
+          <div class="equation-main">$$S_{t+1} = f(S_t, A_t, O_t)$$</div>
+          <div class="equation-note">状态更新函数 \(f\) 把旧状态、动作和新观察整合成下一轮状态</div>
+        </div>
+
+        <h2 id="why-tools">为什么需要工具调用</h2>
+        <p>因为光靠模型参数，系统无法接触真实环境。编码任务里最关键的信息往往不在模型记忆里，而在当前仓库、当前日志、当前依赖、当前测试结果和当前配置文件中。没有工具调用，模型只能“凭上下文猜”；有了工具调用，它才能真正去读文件、查错误、运行测试、比较差异。</p>
+        <p>这也是为什么“普通聊天大模型”和“编码代理”差别巨大。二者底层模型可能非常接近，但一个只能给建议，另一个却能通过工具真正进入任务闭环。真正改变系统能力边界的，不只是模型参数，更是工具接入和运行时设计。</p>
+
+        <h2 id="protocol">工具协议是什么</h2>
+        <p>工具协议可以理解成模型和运行时之间的约定语言。模型不能随意输出一句自然语言“帮我运行一下这个命令”，运行时也不能靠猜去理解模型想干什么。双方必须通过一个明确协议沟通：工具名是什么，参数有哪些，哪些字段必填，哪些字段的类型是什么，执行结果如何返回。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$call_i = (tool\_name_i, args_i)$$</div>
+          <div class="equation-note">一次工具调用至少由工具名称和结构化参数两部分组成</div>
+        </div>
+        <p>例如一个 shell 工具调用，可能会包含：</p>
+        <ul>
+          <li><code>tool_name</code>：<code>shell_command</code></li>
+          <li><code>command</code>：要执行的命令文本</li>
+          <li><code>workdir</code>：工作目录</li>
+          <li><code>timeout_ms</code>：超时设置</li>
+          <li><code>sandbox_permissions</code>：是否申请更高权限</li>
+        </ul>
+        <p>如果协议没有设计清楚，系统就会出现两类典型问题。第一类是模型不知道有哪些工具，也不知道应该传哪些参数；第二类是运行时拿到模糊请求后只能靠猜执行，导致高风险误操作。协议的意义，就是把执行权从“含糊语义”转移到“显式结构”。</p>
+
+        <h2 id="schema-contract">函数调用 Schema 与参数契约</h2>
+        <p>工具协议真正稳定的关键，不是“告诉模型有这个工具”，而是把参数约束建成严格契约。自然语言里一句“帮我去项目目录跑一下测试”对人来说能听懂，对系统来说却有大量未决问题：哪个项目目录，跑哪个测试，超时多久，允许写什么，失败后怎么办。这就是为什么函数调用必须配参数 Schema。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$call=(tool, schema(args), policy)$$</div>
+          <div class="equation-note">一个可控工具调用，不只包含工具名和参数，还包含参数契约及其所受的策略约束</div>
+        </div>
+        <p>以 shell 调用为例，一个最小但合理的契约至少应明确：</p>
+        <ul>
+          <li><code>command</code>：做什么。</li>
+          <li><code>workdir</code>：在哪里做。</li>
+          <li><code>timeout_ms</code>：允许多久。</li>
+          <li><code>sandbox_permissions</code>：是否需要更高权限。</li>
+          <li><code>justification</code>：如果要提权，向用户解释为什么。</li>
+        </ul>
+        <p>同样地，文件编辑工具也不是“随便传一段文本就改”。补丁工具的本质优势之一，就是它把“改哪里、怎么改、哪些行新增或删除”显式化了。契约越清楚，系统越能在执行前做检查，而不是执行后再补救。</p>
+        <div class="box">
+          <strong>工程原则：</strong>一切会产生副作用的工具，都不应接受模糊自然语言作为唯一输入。自然语言适合描述意图，Schema 适合限定动作边界。前者告诉系统“想做什么”，后者决定系统“允许怎么做”。
+        </div>
+
+        <h2 id="runtime">模型与运行时分工</h2>
+        <p>这是本课最关键的认知点：模型不执行，运行时执行。模型负责在当前状态下选动作，运行时负责做四件事：</p>
+        <ul>
+          <li>解析动作是否符合工具协议。</li>
+          <li>检查该动作是否违反权限策略。</li>
+          <li>真正调用操作系统、文件系统、网络或其他外部系统。</li>
+          <li>把执行结果整理成模型下一轮可消费的观察结果。</li>
+        </ul>
+        <p>这意味着：同一个模型，如果接在不同运行时后面，能力差异会非常大。接一个只允许读文件的运行时，它只能做分析；接一个允许写补丁和跑测试的运行时，它就能做修复；接一个能联网、能部署、能调用生产系统 API 的运行时，它就能更进一步变成自动化执行代理。模型没变，系统能力却变了，原因就在运行时边界不同。</p>
+        <div class="box">
+          <strong>工程原则：</strong>不要把工具能力误归因给模型。模型只是“决策大脑”，工具和运行时才是“手和脚”。没有手脚，再强的大脑也只能描述方案；有了手脚但没有策略约束，再聪明的大脑也可能把事情做坏。
+        </div>
+
+        <h2 id="state-loop">状态、动作、观察闭环</h2>
+        <p>工具调用不是一锤子买卖，而是一个循环。模型先根据当前状态选择动作，运行时执行后返回观察，再由模型根据新观察决定下一步。真正能完成任务的系统，一定不是“单步工具调用”，而是“多轮状态闭环”。</p>
+        <p>一个最小闭环可以写成：</p>
+        <pre><code>while not done:
+    action = model(state)
+    observation = runtime.execute(action, policy)
+    state = update(state, action, observation)
+    done = verifier(state)</code></pre>
+        <p>这里每个变量都要理解清楚：</p>
+        <ul>
+          <li><code>state</code>：不是简单聊天记录，而是任务当前阶段、已知事实、上一步结果、风险点和候选下一步的综合表示。</li>
+          <li><code>action</code>：当前轮的动作选择，可能是向用户汇报，也可能是读文件、跑测试、改代码。</li>
+          <li><code>observation</code>：动作后得到的真实反馈，例如命令输出、报错日志、文件 diff、测试结果。</li>
+          <li><code>verifier</code>：判断是否已经满足目标，避免系统无休止继续下去。</li>
+        </ul>
+        <p>如果没有状态更新，系统就会反复做重复动作；如果没有验证器，系统就会在“看起来还能再做一点”中陷入无限循环。</p>
+
+        <h2 id="shell">Shell 工具原理与风险</h2>
+        <p>Shell 是编码代理里最强也最危险的工具之一。强，是因为它几乎能访问构建、测试、文件、进程、依赖和系统环境；危险，也是因为它几乎能访问这些东西。Shell 不只是“执行一条命令”，而是在帮模型获得对环境的真实可操作性。</p>
+        <p>一次 shell 调用通常要考虑五个关键参数：</p>
+        <ul>
+          <li><code>command</code>：执行什么命令。</li>
+          <li><code>workdir</code>：在什么目录执行。</li>
+          <li><code>timeout_ms</code>：最多运行多久。</li>
+          <li><code>login</code>：是否加载登录环境。</li>
+          <li><code>sandbox_permissions</code>：是否在更高权限下执行。</li>
+        </ul>
+        <p>其中最容易被忽视的是 <code>workdir</code> 和副作用边界。很多命令本身没有错，但在错误目录下执行就会产生严重后果。比如清理命令、移动命令、批量构建命令，一旦目录不对，后果可能完全不同。</p>
+        <p>因此，成熟系统在使用 shell 时通常强调三件事：</p>
+        <ul>
+          <li>先观察，再修改。先看日志、列文件、搜索定位，再决定是否执行写操作。</li>
+          <li>先最小动作，再大动作。能用只读命令确认信息，就不要直接执行破坏性操作。</li>
+          <li>先显式路径，再模糊推导。路径越关键，越不应该靠模型在脑内拼接猜测。</li>
+        </ul>
+        <div class="box warning">
+          <strong>危险工具不只看语法，还看副作用。</strong>一个简单的查看命令风险很低；一个递归删除、批量移动、联网安装、后台启动进程的命令，即使语法很短，风险也很高。工程系统评估命令安全，看的不是命令长度，而是可达副作用范围。
+        </div>
+
+        <h2 id="patch">补丁编辑为什么重要</h2>
+        <p>很多人第一次接触编码代理时，会觉得“直接重写文件不是更简单吗”。但工程实践恰恰相反。补丁式编辑比整文件重写更重要，因为它天然更适合协作、审查和回滚。</p>
+        <div class="equation-block">
+          <div class="equation-main">$$new\_file = old\_file + diff$$</div>
+          <div class="equation-note">补丁编辑的核心不是重新生成整个文件，而是在原文件基础上应用最小差异</div>
+        </div>
+        <p>补丁方式有四个明显好处：</p>
+        <ul>
+          <li>改动范围更清晰。你能明确看到哪几行新增、删除、修改。</li>
+          <li>更不容易覆盖用户已有修改。只改必要区域，降低误伤概率。</li>
+          <li>更适合代码评审。diff 比整文件更容易判断改动意图。</li>
+          <li>更适合失败恢复。补丁出错时，通常更容易定位和回滚。</li>
+        </ul>
+        <p>这也是为什么成熟 AI CLI 往往把“最小修改原则”当成默认策略。系统真正害怕的，不是模型少改几行，而是它为了追求一次性完成，把整个文件大面积重写，顺带抹掉用户原本的手工改动。</p>
+
+        <h2 id="permissions">沙箱、审批与最小授权</h2>
+        <p>工具一旦能真正执行动作，权限问题就不再是附属细节，而是系统设计核心。没有权限控制的代理系统，本质上是在把外部环境的执行权交给一个概率模型。这在工程上是不可接受的。</p>
+        <p>成熟系统通常会把权限控制拆成三层：</p>
+        <ul>
+          <li>沙箱层：限定读写目录、网络访问、进程能力。</li>
+          <li>审批层：对危险动作要求显式授权，例如联网安装、跨目录写入、破坏性删除。</li>
+          <li>规则层：对可复用的安全命令前缀建立白名单，提高后续效率。</li>
+        </ul>
+        <div class="equation-block">
+          <div class="equation-main">$$allowed(action) = sandbox(action) \land policy(action) \land approval(action)$$</div>
+          <div class="equation-note">一个动作能否执行，取决于沙箱边界、策略规则和是否需要用户审批三者共同判定</div>
+        </div>
+        <p>这里每一项的意义很明确：</p>
+        <ul>
+          <li><code>sandbox(action)</code>：这个动作是否位于当前允许的技术边界内，例如是否越过可写目录。</li>
+          <li><code>policy(action)</code>：这个动作是否符合平台策略，例如是否属于高危命令、是否匹配已批准前缀。</li>
+          <li><code>approval(action)</code>：如果动作带有额外风险，是否已得到用户明确同意。</li>
+        </ul>
+        <p>最小授权原则非常重要。所谓最小授权，不是说功能越少越好，而是每个动作只拿到完成当前任务所必需的权限，不拿多余权限。因为权限一旦给宽了，错误动作的损失半径会指数增长。</p>
+
+        <h2 id="risk-grading">危险动作分级与审批表</h2>
+        <p>工程里最容易犯的错，是按命令长短或表面语法来判断风险。真正应该看的，是副作用半径。一个命令再短，如果会删目录、改大量文件、联网安装、部署上线、启动后台进程，它就是高风险。反过来，一个稍长的只读搜索命令，风险反而可能很低。</p>
+        <table>
+          <thead>
+            <tr><th>等级</th><th>动作类型</th><th>典型例子</th><th>治理要求</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>只读</td><td>查看、搜索、列目录、读文件</td><td>搜索报错、查看配置、列测试文件</td><td>可自动执行，但仍需目录和超时约束</td></tr>
+            <tr><td>低风险写</td><td>局部补丁、小范围生成中间文件</td><td>改一段代码、更新一条配置</td><td>要求 diff 可审查、可回滚</td></tr>
+            <tr><td>高风险写</td><td>大范围写入、移动、删除</td><td>批量改文件、移动目录、递归删除</td><td>需要强约束，通常应审批</td></tr>
+            <tr><td>外部副作用</td><td>联网、部署、启动进程、调用外部系统</td><td>安装依赖、发通知、上线服务</td><td>必须显式审批并保留审计</td></tr>
+          </tbody>
+        </table>
+        <p>审批不是为了拖慢效率，而是为了把不可逆动作拦在足够前面。白名单前缀解决的是“对重复安全动作少打扰”；审批解决的是“对危险动作必须确认”；审计解决的是“事后能追溯到底做了什么、谁允许的、依据是什么”。三者缺一不可。</p>
+        <div class="box warning">
+          <strong>失败案例：</strong>某系统允许代理自动联网安装依赖并启动后台进程，理由是“这样更自动化”。结果一次错误命令把开发机环境污染了，后续问题排查困难。问题不在自动化本身，而在它把外部副作用动作放到了与普通查看命令同一治理级别。
+        </div>
+
+        <h2 id="extensions">扩展机制：Skill / MCP / Plugin 的系统位置</h2>
+        <p>当工具逐渐增多后，系统还会遇到另一个问题：怎么管理这些能力。这里常见的三个名字是 Skill、MCP、Plugin。它们不应该被当成新主线，而更适合被理解成“扩展层”。</p>
+        <ul>
+          <li><strong>Skill</strong> 更像任务能力封装，把某类可复用做法、模板和工具组合成一个能力单元。</li>
+          <li><strong>Plugin</strong> 更像外部能力接入点，让系统访问额外服务或功能。</li>
+          <li><strong>MCP</strong> 更像标准化连接协议，让模型和外部能力通过统一方式发现和调用。</li>
+        </ul>
+        <p>它们共同解决的，不是“让模型更聪明”，而是“让能力注册、发现、参数契约和权限治理更可维护”。如果没有这层抽象，工具一多，系统就会退化成一堆零散接口，模型也更难稳定理解哪些能力存在、怎么调用、调用后会造成什么副作用。</p>
+        <div class="box">
+          <strong>边界提醒：</strong>能力封装层可以提升复用，但不能替代 Workflow。Skill 让单个动作更标准，Plugin 让外部能力更易接，MCP 让连接更统一；但任务怎么拆、状态怎么推进、何时停止，仍然属于 Workflow 负责的问题。
+        </div>
+
+        <h2 id="write-skill">如何写一个 Skill</h2>
+        <p>如果只讲到这里，学生仍然会卡在一个很实际的问题上：那 Skill 到底该怎么写？工程上，一个 Skill 不应该被理解成“神秘插件”，而应理解成一个可注册、可调用、边界清晰的能力单元。最小 Skill 至少要回答五件事：</p>
+        <ul>
+          <li>它叫什么。</li>
+          <li>它解决什么任务，不解决什么任务。</li>
+          <li>它接受什么输入，输出什么结构。</li>
+          <li>它允许调用哪些工具。</li>
+          <li>它执行后如何判定成功或失败。</li>
+        </ul>
+        <div class="equation-block">
+          <div class="equation-main">$$Skill=(name, purpose, input, output, tools, validator)$$</div>
+          <div class="equation-note">一个最小 Skill 至少应具备名称、职责、输入、输出、可用工具和结果校验六部分</div>
+        </div>
+        <p>写 Skill 的第一原则是单一职责。不要写一个“万能 Skill”同时负责读代码、改代码、跑测试、写文档、部署上线。那不是 Skill，而是一段没有边界的工作流。Skill 更适合承接一个清晰的小任务，例如“代码审查”“日志摘要”“制度问答”“读取文件并抽取字段”。</p>
+        <p>真正进入团队实战后，Skill 还必须回答另一个问题：它在整个工作流里站在哪个位置。TDKitchen 项目里的 <code>devbooks-implementation-plan</code> 就是一个很好的真实例子。它不是“帮你随便列个计划”，而是严格位于 <code>proposal -&gt; design -&gt; implementation-plan -&gt; test-owner -&gt; coder</code> 这条链路中间，只负责把 <code>design.md</code> 推导成可执行的 <code>tasks.md</code>。</p>
+        <p>这类项目级 Skill 和课堂上的抽象示例有三个差异：第一，它的输入不是一句需求，而是明确文档与目录约定，例如 <code>.devbooks/config.yaml</code>、<code>dev-playbooks/project.md</code> 和变更包里的 <code>design.md</code>；第二，它的边界是硬约束，例如“不读取 <code>tests/</code>”“不直接写实现代码”；第三，它必须给出下一步交接建议，而不是只返回一段分析文字。</p>
+
+        <h3 id="skill-manifest">Skill 清单模板</h3>
+        <p>如果你希望 Skill 能注册到系统里、被路由器发现、被其他流程稳定调用，最好不要只写一段类定义，而是先把它写成一份声明式清单。这样调用方、注册表和执行器都能先看到这个 Skill 的契约，再决定怎么接它。</p>
+        <pre><code>name: "code_review"
+description: "审查给定代码，输出问题清单和摘要"
+purpose: "发现代码质量、风格和潜在风险"
+input_schema:
+  code:
+    type: string
+    required: true
+  language:
+    type: string
+    required: true
+    enum: [python, typescript, go]
+output_schema:
+  issues:
+    type: array
+    required: true
+  summary:
+    type: string
+    required: true
+allowed_tools:
+  - read_file
+  - search_text
+failure_policy:
+  on_validation_error: repair_once
+  on_tool_error: return_error
+  on_unsafe_action: deny</code></pre>
+        <p>这份清单最少解决了四个问题：Skill 叫什么、接收什么、产出什么、失败时怎么处理。很多系统一旦没有这层清单，Skill 很快就会退化成“只有作者自己知道怎么调用”的私有脚本。</p>
+        <h4>TDKitchen 实战：<code>devbooks-implementation-plan</code> 的 Skill 契约</h4>
+        <p>在 TDKitchen 中，一个能稳定落地的 Skill，不是“看起来像插件”，而是“能被整个团队工作流反复调用的角色单元”。下面这个定义更接近真实项目里的写法：</p>
+        <pre><code>name: "devbooks-implementation-plan"
+description: "从 design.md 推导 tasks.md，并绑定 AC 锚点"
+workflow_position: "proposal -&gt; design -&gt; implementation-plan -&gt; test-owner -&gt; coder"
+inputs:
+  - ".devbooks/config.yaml"
+  - "dev-playbooks/project.md"
+  - "CHANGE_ROOT/CHANGE_ID/design.md"
+outputs:
+  - "CHANGE_ROOT/CHANGE_ID/tasks.md"
+allowed_tools:
+  - glob
+  - grep
+  - read
+  - write
+  - edit
+constraints:
+  - "must_read_agents_doc"
+  - "do_not_read_tests"
+  - "do_not_write_runtime_code"
+  - "next_step_must_be_devbooks-test-owner"
+failure_policy:
+  missing_config: stop_and_ask
+  missing_design: stop_and_ask
+  invalid_ac_trace: return_error</code></pre>
+        <p>这个例子里最重要的不是 YAML 语法，而是它把职责边界写死了：读配置、读设计、产出任务、绑定验收点、交给下一角色。只要一个 Skill 还同时想“顺手把代码也写了”“顺手把测试也补了”，它就还没有真正成型。</p>
+        <ul>
+          <li>输入发现先看 <code>.devbooks/config.yaml</code>，再看 <code>dev-playbooks/project.md</code>，而不是让模型猜目录。</li>
+          <li>只从 <code>design.md</code> 和规格文档推导任务，不参考 <code>tests/</code>，避免被现有实现反向牵引。</li>
+          <li>产物固定落在 <code>tasks.md</code>，并要求任务项能回溯到 <code>AC-001</code> 这类验收锚点。</li>
+          <li>完成后必须交给 <code>devbooks-test-owner</code>，而不是直接跳到 coder。</li>
+        </ul>
+
+        <h3 id="skill-example">完整 Skill 示例</h3>
+        <p>一个最小 Skill 模板可以长这样：</p>
+        <pre><code>class CodeReviewSkill:
+    name = "code_review"
+    description = "审查给定代码，输出问题列表和修改建议"
+    input_schema = {
+        "code": "string, required",
+        "language": "string, required"
+    }
+    output_schema = {
+        "issues": "array, required",
+        "summary": "string, required"
+    }
+    allowed_tools = []
+
+    def execute(self, code: str, language: str):
+        prompt = render_prompt(code, language)
+        result = llm(prompt)
+        checked = validate(result, self.output_schema)
+        if not checked.ok:
+            return {"status": "error", "reason": checked.errors}
+        return {"status": "success", "data": result}</code></pre>
+        <p>如果 Skill 需要工具，也不应该放开全部工具，而应只声明自己真正需要的那几个。例如一个“日志分析 Skill”可能需要 <code>read_file</code> 和 <code>search_text</code>；一个“代码审查 Skill”可能只需要只读搜索，而不该默认拥有文件写权限。</p>
+        <p>如果把它再往前推进半步，一个更接近真实系统的写法可以是：</p>
+        <pre><code>class Skill:
+    name = ""
+    description = ""
+    input_schema = {}
+    output_schema = {}
+    allowed_tools = []
+
+    def validate_input(self, payload):
+        return validate(payload, self.input_schema)
+
+    def validate_output(self, result):
+        return validate(result, self.output_schema)
+
+class CodeReviewSkill(Skill):
+    name = "code_review"
+    description = "审查代码质量，输出问题列表"
+    input_schema = {
+        "code": "string, required",
+        "language": "string, required"
+    }
+    output_schema = {
+        "issues": "array, required",
+        "summary": "string, required"
+    }
+    allowed_tools = ["read_file", "search_text"]
+
+    def run(self, payload, runtime):
+        checked = self.validate_input(payload)
+        if not checked.ok:
+            return {"status": "error", "reason": checked.errors}
+
+        prompt = render_prompt(payload)
+        raw = runtime.llm(prompt, tools=self.allowed_tools)
+
+        checked = self.validate_output(raw)
+        if not checked.ok:
+            repaired = runtime.llm(build_repair_prompt(raw, checked.errors))
+            checked = self.validate_output(repaired)
+            if not checked.ok:
+                return {"status": "error", "reason": checked.errors}
+            raw = repaired
+
+        return {"status": "success", "data": raw}</code></pre>
+        <p>这类写法的核心不是面向对象本身，而是把 Skill 的输入、输出、工具权限、修复流程和失败语义都做成显式结构。这样它才能被更大系统安全组合，而不是停留在“能跑一次”的脚本级别。</p>
+        <p>更进一步，如果你希望 Skill 能稳定进入系统编排，最好再补三样东西：</p>
+        <ul>
+          <li>输入 Schema：让调用方知道参数怎么传。</li>
+          <li>输出 Schema：让下游步骤知道结果怎么接。</li>
+          <li>失败语义：告诉系统失败时应该重试、回退还是转人工。</li>
+        </ul>
+        <h4>TDKitchen 实战：把 Skill 写成可执行的角色说明书</h4>
+        <p>如果把 <code>devbooks-implementation-plan</code> 再往执行器方向写一步，它更像下面这样的伪代码：</p>
+        <pre><code>def run(change_id, repo_root):
+    cfg = discover_devbooks_config(repo_root)
+    must_read(cfg["agents_doc"])
+    design = read(change_path(change_id, "design.md"))
+    ac_list = extract_acceptance_criteria(design)
+    tasks = derive_tasks_from_design(design, ac_list)
+    assert no_test_inputs_used()
+    write(change_path(change_id, "tasks.md"), tasks)
+    return {
+        "artifact": "tasks.md",
+        "next_step": "run devbooks-test-owner in a separate conversation",
+        "evidence": ["design.md", ".devbooks/config.yaml"]
+    }</code></pre>
+        <p>注意这里的返回值不只是“计划写好了”，而是明确告诉下游：产物在哪里、下一步是谁、下一步为什么不能省略。团队里真正稳定的 Skill，输出的一定不只是内容，还包括交接语义。</p>
+        <div class="box warning">
+          <strong>失败案例：</strong>某团队把“代码助手”封成一个 Skill，但没有定义输入边界和失败语义。结果调用方一会儿传代码片段，一会儿传文件路径，一会儿传自然语言需求，输出有时是字符串，有时是 JSON，对接方很快就接不住。问题不是 Skill 这个概念错了，而是它根本没有被写成契约化能力单元。</div>
+
+        <h2 id="verification">验证与收口</h2>
+        <p>工具调用的最终目标不是“做了动作”，而是“任务完成且可证明完成”。这就要求代理系统在执行后必须做验证，而不是靠模型主观判断“应该已经好了”。</p>
+        <p>常见验证包括：</p>
+        <ul>
+          <li>读代码后的自检，例如是否真的改到了目标函数。</li>
+          <li>运行测试或构建，检查行为是否变绿。</li>
+          <li>执行格式校验、lint 或 schema 校验。</li>
+          <li>对比修改前后 diff，确认改动范围没有失控。</li>
+        </ul>
+        <div class="equation-block">
+          <div class="equation-main">$$done = V(S_t)$$</div>
+          <div class="equation-note">任务是否完成，不由模型自我感觉决定，而由验证函数 \(V\) 在当前状态上给出判断</div>
+        </div>
+        <p>如果没有验证，系统很容易出现两种假完成。第一种是“方案完成”：模型说它已经修好了，但实际上没跑测试。第二种是“局部完成”：确实修了一个点，但破坏了别的地方。验证的意义，就是把“我认为完成了”变成“系统证据显示完成了”。</p>
+
+        <h2 id="minimal">最小 AI CLI 实现思路</h2>
+        <p>一个最小但合理的 AI CLI，不需要一开始就有复杂多代理系统。最小闭环只要做对六件事就能工作：</p>
+        <pre><code>def agent_loop(task, tools, policy):
+    state = init_state(task)
+    while True:
+        action = model.decide(state, tools)
+        checked = policy.check(action)
+        if not checked.allowed:
+            observation = checked.reason
+        else:
+            observation = runtime.execute(action)
+        state = update_state(state, action, observation)
+        if verifier(state):
+            return summarize(state)</code></pre>
+        <p>这段伪代码背后的设计点要讲清：</p>
+        <ul>
+          <li><code>init_state</code>：建立任务目标、当前工作区、已知约束。</li>
+          <li><code>model.decide</code>：在工具列表和当前状态下选择下一步动作。</li>
+          <li><code>policy.check</code>：先检查权限，而不是先执行再补救。</li>
+          <li><code>runtime.execute</code>：真正与 shell、文件系统、网络打交道。</li>
+          <li><code>update_state</code>：把错误、输出、diff、验证结果写回状态。</li>
+          <li><code>verifier</code>：在合适时机停下来，不要让系统无意义空转。</li>
+        </ul>
+        <div class="box">
+          <strong>最小系统设计原则：</strong>先把闭环做对，再考虑让模型更自由。没有权限、状态和验证的自由，只会变成高风险自动化；有边界的自由，才是可控的工程能力。
+        </div>
+
+        <h2 id="cases">案例拆解</h2>
+        <h3>案例 1：修一个测试失败</h3>
+        <p>成熟代理不会一上来就改代码，而是先跑测试或读报错，确认失败位置；再搜索相关文件，形成根因假设；再做最小补丁；最后重新跑测试验证。如果第一步直接重写相关模块，看似积极，实际上风险极高，因为它在证据不足时就扩大了改动半径。</p>
+
+        <h3>案例 2：为什么 AI CLI 比普通聊天框更适合编码</h3>
+        <p>普通聊天框最多能根据你贴的报错给建议；AI CLI 可以自己读取仓库、定位调用链、执行构建、修改文件、再次验证。两者差别不在“解释能力”，而在是否进入真实环境闭环。没有闭环，就只能讨论方案；有闭环，才可能真正交付结果。</p>
+
+        <h3>案例 3：失败案例，为什么一次性重写文件常常出事</h3>
+        <p>某个代理为了修一个小 bug，把整个配置文件和相关模块整页重写。虽然 bug 消失了，但也覆盖了用户刚加的注释和未提交配置，最后引发更大混乱。问题不是模型不会写代码，而是系统没有坚持“补丁优先、最小修改、尊重脏工作区”的原则。</p>
+
+        <h2 id="pitfalls">常见误区</h2>
+        <ul>
+          <li>把工具能力误以为是模型原生能力。</li>
+          <li>把单次工具调用当成完整代理系统，而不建立状态闭环。</li>
+          <li>在没有证据前先修改，而不是先观察和定位。</li>
+          <li>为了图省事直接整文件重写，忽略已有修改和协作环境。</li>
+          <li>把审批看成阻碍效率，而不是降低风险半径的必要机制。</li>
+          <li>只让模型“执行动作”，不要求验证结果是否真的达标。</li>
+        </ul>
+
+        <h2 id="task">练习任务</h2>
+        <div class="box task"><strong>任务 1：</strong>用你自己的话解释，为什么说“模型会调用工具”不等于“模型真的在操作系统里执行动作”。</div>
+        <div class="box task"><strong>任务 2：</strong>为一个 shell 工具定义最少需要的 5 个参数，并说明每个参数为什么重要。</div>
+        <div class="box task"><strong>任务 3：</strong>设计一个最小 AI CLI 循环，写出状态、动作、观察、验证四部分分别包含什么。</div>
+        <div class="box task"><strong>任务 4：</strong>说明为什么补丁编辑比整文件重写更适合协作环境。</div>
+        <div class="box task"><strong>任务 5：</strong>列出 3 类你认为必须走审批的高风险动作，并解释原因。</div>
+        <div class="box task"><strong>任务 6：</strong>为一个文件读取工具写一个最小参数契约，至少说明路径、作用范围和失败时如何返回。</div>
+        <div class="box task"><strong>任务 7：</strong>把下面动作分到“只读 / 低风险写 / 高风险写 / 外部副作用”四类：搜索错误日志、修改配置文件、递归删除缓存目录、安装依赖、启动后台服务。</div>
+        <div class="box task"><strong>任务 8：</strong>用你自己的话解释 Skill、Plugin、MCP 更适合放在系统的哪一层，以及它们为什么不能替代 Workflow。</div>
+        <div class="box task"><strong>任务 9：</strong>为一个“代码审查 Skill”写出最小定义，至少包含名称、职责、输入、输出、可用工具和失败语义。</div>
+        <div class="box task"><strong>任务 10：</strong>把一个“日志摘要 Skill”写成声明式清单，至少包含名称、输入 Schema、输出 Schema、可用工具和失败策略。</div>
+        <div class="box task"><strong>任务 11：</strong>结合 TDKitchen 的 <code>.devbooks/config.yaml</code> 和 <code>devbooks-implementation-plan</code>，写出这个 Skill 的输入、输出、边界和下一步交接。</div>
+        <div class="box task"><strong>任务 12：</strong>说明为什么 <code>implementation-plan</code> 之后不能直接进入 coder，而要先交给 <code>test-owner</code>。</div>
+
+        <h2 id="answers">参考答案</h2>
+        <p><strong>任务 1 参考答案：</strong>模型所谓“会调用工具”，本质上是能生成一个符合协议的动作请求，例如指定工具名和参数。真正执行命令、读写文件、访问网络的是运行时。也就是说，模型负责做决策描述，系统负责把描述转成真实动作。因此工具能力属于“模型 + 运行时 + 策略”的组合系统，而不属于模型单体。</p>
+        <p><strong>任务 2 参考答案：</strong>一个最小 shell 工具至少应包含：<code>command</code>，定义做什么；<code>workdir</code>，定义在哪里做；<code>timeout_ms</code>，防止命令挂死；<code>sandbox_permissions</code>，控制是否需要更高权限；<code>justification</code> 或类似说明字段，用于高权限场景下向用户解释目的。缺任何一项，都可能导致系统风险或执行不确定性上升。</p>
+        <p><strong>任务 3 参考答案：</strong>状态应包含任务目标、当前阶段、最近观察和待验证点；动作应包含工具名和结构化参数；观察应包含执行输出、错误、diff 或测试结果；验证应明确判断条件，例如“测试通过”或“格式校验通过”。这四部分形成循环，缺一不可。</p>
+        <p><strong>任务 4 参考答案：</strong>补丁编辑只改必要区域，便于 diff 审查、减少覆盖他人修改的概率，也更容易回滚；整文件重写虽然实现简单，但改动面太大，风险半径更难控制，特别不适合脏工作区和多人协作。</p>
+        <p><strong>任务 5 参考答案：</strong>高风险动作通常包括：递归删除或批量移动目录，因为可能造成不可恢复破坏；联网安装或执行外部脚本，因为会引入外部副作用和供应链风险；跨工作区写入或部署命令，因为影响范围超出当前受控环境。这类动作都应要求明确审批。</p>
+        <p><strong>任务 6 参考答案：</strong>一个最小文件读取工具至少应写清：<code>path</code> 是什么类型、是否必须是工作区内路径、读取失败时返回什么错误结构、是否允许目录读取或仅允许文件读取。因为即使是只读工具，也要限制路径边界和失败语义，不能完全靠运行时临场猜。</p>
+        <p><strong>任务 7 参考答案：</strong>搜索错误日志属于只读；修改配置文件属于低风险写；递归删除缓存目录属于高风险写；安装依赖和启动后台服务都属于外部副作用。这里关键不是看动作听起来熟不熟，而是看它对环境的可达影响范围。</p>
+        <p><strong>任务 8 参考答案：</strong>Skill 更适合放在能力封装层，Plugin 更适合放在外部能力接入层，MCP 更适合放在标准化连接层。它们都能帮助系统更稳定地发现和调用能力，但都不负责全局任务拆分、状态推进和停止条件，因此不能替代 Workflow。</p>
+        <p><strong>任务 9 参考答案：</strong>一个最小“代码审查 Skill”可以定义为：名称 <code>code_review</code>；职责是审查代码质量并输出问题清单；输入包括 <code>code</code> 和 <code>language</code>；输出包括 <code>issues</code> 数组和 <code>summary</code> 字段；可用工具默认只读，不允许写文件；失败语义为“输出不合格时先校验修复，仍失败则返回错误状态而不是假装成功”。这样它才是一个可接入系统的能力单元。</p>
+        <p><strong>任务 10 参考答案：</strong>一个合格清单可以写成：名称 <code>log_summary</code>；输入包含 <code>path</code> 和 <code>focus</code>；输出包含 <code>summary</code> 和 <code>suspected_issues</code>；可用工具只有 <code>read_file</code> 与 <code>search_text</code>；失败策略定义为“输入不合法直接报错，输出结构错则修复一次，工具失败则返回错误状态，不自动提权”。关键是把契约写清，而不是只写一句“总结日志”。</p>
+        <p><strong>任务 11 参考答案：</strong><code>devbooks-implementation-plan</code> 的输入至少包括：项目配置 <code>.devbooks/config.yaml</code>、规则文档 <code>dev-playbooks/project.md</code>、当前变更包的 <code>design.md</code>；输出是当前变更包下的 <code>tasks.md</code>；边界包括“不读取 <code>tests/</code>”“不直接写实现代码”“任务必须绑定 AC 锚点”；下一步交接必须指向 <code>devbooks-test-owner</code>，并要求在独立会话里继续推进。</p>
+        <p><strong>任务 12 参考答案：</strong>因为 TDKitchen 的工作流把“写验证标准”和“按标准实现”明确拆成两个角色。先交给 <code>test-owner</code> 的目的，是先形成 <code>verification.md</code> 和 Red 基线，再让 coder 去把闸门做绿。如果 <code>implementation-plan</code> 后直接跳给 coder，就会退化成“自己定标准、自己实现、自己宣布完成”，角色隔离形同虚设。</p>
+
+        <h2 id="review">课后复盘</h2>
+        <ol>
+          <li>为什么说工具调用本质上仍然是一种结构化 token 预测？</li>
+          <li>为什么工具参数必须做 Schema 约束，而不是只靠自然语言？</li>
+          <li>为什么同一个模型接在不同运行时后面，能力会差很多？</li>
+          <li>为什么没有状态更新和验证器，系统很容易陷入重复或假完成？</li>
+          <li>为什么补丁优先和最小修改原则是工程协作要求，而不是编码洁癖？</li>
+          <li>为什么危险动作应该按副作用分级，而不是按命令语法分级？</li>
+          <li>Skill / Plugin / MCP 解决了什么问题，又没有解决什么问题？</li>
+          <li>一个 Skill 要真正可复用，为什么必须补输入输出契约和失败语义？</li>
+          <li>为什么声明式 Skill 清单比“只有一段运行代码”更适合团队协作？</li>
+          <li>为什么权限边界必须先于能力开放设计？</li>
+          <li>为什么真实项目里的 Skill 还必须声明自己位于哪一步工作流，而不是只声明“我会做什么”？</li>
+          <li>为什么 <code>implementation-plan</code> 要禁止读取 <code>tests/</code>，并把下一步固定为 <code>test-owner</code>？</li>
+        </ol>
+
+        <h2 id="acceptance">验收标准</h2>
+        <ul>
+          <li>能画出模型、运行时、工具、策略系统之间的职责边界。</li>
+          <li>能解释一个 AI CLI 的状态-动作-观察-验证闭环。</li>
+          <li>能说明 shell、补丁编辑、审批机制各自解决什么问题。</li>
+          <li>能为一个工具写出最小参数契约，而不是只描述自然语言意图。</li>
+          <li>能按副作用范围对动作做基本风险分级。</li>
+          <li>能写出一个最小 Skill 定义，包括职责、输入输出和失败处理。</li>
+          <li>能把一个 Skill 写成可注册的声明式清单，而不是只写执行逻辑。</li>
+          <li>能从真实项目中抽取一个 Skill 的输入、输出、边界与下一步交接。</li>
+          <li>能判断一个 Skill 是单一角色能力，还是偷渡了半个 Workflow。</li>
+          <li>能从工程视角说明为什么“能执行”不等于“应该执行”。</li>
+          <li>能为下一课“Agent 与 Workflow”建立系统编排和任务推进的认知基础。</li>
+        </ul>
+
+        <div class="next">下一课：<a href="10-agent-workflow.html">Agent 与 Workflow</a></div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
